@@ -58,6 +58,14 @@ export class InstagramDto {
   @IsOptional()
   is_trial_reel?: boolean;
 
+  @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description:
+      'Shows the Reel in the profile feed as well as in the Reels tab (Reels only, not stories, carousels or trial Reels). Defaults to true',
+  })
+  share_to_feed?: boolean;
+
   @IsIn(['MANUAL', 'SS_PERFORMANCE'])
   @IsOptional()
   graduation_strategy?: 'MANUAL' | 'SS_PERFORMANCE';

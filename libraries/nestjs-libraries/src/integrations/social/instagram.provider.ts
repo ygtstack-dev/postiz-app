@@ -962,6 +962,21 @@ export class InstagramProvider
               )}`
             : ``;
 
+        // share_to_feed is only supported for Reels (single video, not a
+        // story); a trial Reel is kept from followers, so it is left out there
+        const shareToFeed =
+          !isStory &&
+          !isTrialReel &&
+          firstPost?.media?.length === 1 &&
+          hasExtension(m.path, 'mp4')
+            ? `&share_to_feed=${
+                firstPost?.settings?.share_to_feed === undefined ||
+                firstPost?.settings?.share_to_feed === null
+                  ? true
+                  : this.assetBoolean(firstPost.settings.share_to_feed)
+              }`
+            : ``;
+
         // Instagram fails container creation with 2207032 now and then and asks
         // to create it again; nothing is published yet, so a new one is safe
         // (not a 'retry' in handleErrors: that would also resend media_publish)
@@ -970,7 +985,7 @@ export class InstagramProvider
           try {
             ({ id: photoId } = await (
               await this.fetch(
-                `https://${type}/${META_GRAPH_API_VERSION}/${id}/media?${mediaType}${altText}${isCarousel}${itemCollaborators}${itemAiGenerated}${itemPaidPartnership}${trialParams}${audioConfiguration}&access_token=${accessToken}${caption}`,
+                `https://${type}/${META_GRAPH_API_VERSION}/${id}/media?${mediaType}${altText}${isCarousel}${itemCollaborators}${itemAiGenerated}${itemPaidPartnership}${trialParams}${audioConfiguration}${shareToFeed}&access_token=${accessToken}${caption}`,
                 {
                   method: 'POST',
                 }
