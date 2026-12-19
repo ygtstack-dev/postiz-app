@@ -682,8 +682,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     // Start a resumable upload session: nothing exists on the channel until
     // the final byte is received, so nothing here is irreversible yet - the
     // bytes themselves are streamed by finalizePost, outside this activity.
+    const notifySubscribers =
+      settings?.notifySubscribers === undefined ||
+      settings?.notifySubscribers === null
+        ? true
+        : this.assetBoolean(settings.notifySubscribers);
+
     const session = await this.fetch(
-      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=id,snippet,status&notifySubscribers=true',
+      `https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=id,snippet,status,paidProductPlacementDetails&notifySubscribers=${notifySubscribers}`,
       {
         method: 'POST',
         headers: {
@@ -699,6 +705,15 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
             ...(settings?.tags?.length
               ? { tags: settings.tags.map((p) => p.label) }
               : {}),
+            ...(settings?.categoryId
+              ? { categoryId: settings.categoryId }
+              : {}),
+            ...(settings?.defaultLanguage
+              ? { defaultLanguage: settings.defaultLanguage }
+              : {}),
+            ...(settings?.defaultAudioLanguage
+              ? { defaultAudioLanguage: settings.defaultAudioLanguage }
+              : {}),
           },
           status: {
             privacyStatus: settings.type,
@@ -706,6 +721,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
             ...(this.assetBoolean(settings.made_with_ai)
               ? { containsSyntheticMedia: true }
               : {}),
+          },
+          paidProductPlacementDetails: {
+            hasPaidProductPlacement: this.assetBoolean(
+              settings?.hasPaidProductPlacement
+            ),
           },
         }),
       }

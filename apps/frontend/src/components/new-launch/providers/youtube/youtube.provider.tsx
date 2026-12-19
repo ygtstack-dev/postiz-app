@@ -5,7 +5,10 @@ import {
   PostComment,
   withProvider,
 } from '@gitroom/frontend/components/new-launch/providers/high.order.provider';
-import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
+import {
+  YoutubeSettingsDto,
+  YOUTUBE_CATEGORIES,
+} from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
 import { Input } from '@gitroom/react/form/input';
 import { MediumTags } from '@gitroom/frontend/components/new-launch/providers/medium/medium.tags';
@@ -107,6 +110,41 @@ const YoutubeSettings: FC = () => {
         ))}
       </Select>
       <MediumTags label="Tags" {...register('tags')} />
+      <Select label="Category" {...register('categoryId')}>
+        <option value="">{t('youtube_category_default', 'Default')}</option>
+        {YOUTUBE_CATEGORIES.map((category) => (
+          <option key={category.value} value={category.value}>
+            {category.label}
+          </option>
+        ))}
+      </Select>
+      <Input
+        label="Title and description language"
+        placeholder="tr"
+        {...register('defaultLanguage')}
+      />
+      <Input
+        label="Video audio language"
+        placeholder="tr"
+        {...register('defaultAudioLanguage')}
+      />
+      <div className="flex flex-col gap-[18px]">
+        <Checkbox
+          label={t('youtube_notify_subscribers', 'Notify subscribers')}
+          {...register('notifySubscribers', {
+            value: true,
+          })}
+        />
+        <Checkbox
+          label={t(
+            'youtube_paid_product_placement',
+            'Contains paid product placement'
+          )}
+          {...register('hasPaidProductPlacement', {
+            value: false,
+          })}
+        />
+      </div>
       <div className="mt-[18px]">
         <Checkbox
           label={t(

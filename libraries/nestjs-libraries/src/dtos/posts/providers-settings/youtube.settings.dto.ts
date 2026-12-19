@@ -5,9 +5,11 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
   registerDecorator,
+  ValidateIf,
   ValidateNested,
   ValidationArguments,
   ValidationOptions,
@@ -22,6 +24,26 @@ import { JSONSchema } from 'class-validator-jsonschema';
 // Tags containing whitespace are wrapped in quotes by YouTube, which adds
 // two extra characters per tag toward that limit.
 export const YOUTUBE_TAGS_MAX_LENGTH = 500;
+
+const YOUTUBE_LANGUAGE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
+
+export const YOUTUBE_CATEGORIES = [
+  { value: '1', label: 'Film & Animation' },
+  { value: '2', label: 'Autos & Vehicles' },
+  { value: '10', label: 'Music' },
+  { value: '15', label: 'Pets & Animals' },
+  { value: '17', label: 'Sports' },
+  { value: '19', label: 'Travel & Events' },
+  { value: '20', label: 'Gaming' },
+  { value: '22', label: 'People & Blogs' },
+  { value: '23', label: 'Comedy' },
+  { value: '24', label: 'Entertainment' },
+  { value: '25', label: 'News & Politics' },
+  { value: '26', label: 'Howto & Style' },
+  { value: '27', label: 'Education' },
+  { value: '28', label: 'Science & Technology' },
+  { value: '29', label: 'Nonprofits & Activism' },
+];
 
 export function getYoutubeTagsLength(tags: YoutubeTagsSettings[]): number {
   return (tags ?? []).reduce((total, tag) => {
@@ -101,4 +123,47 @@ export class YoutubeSettingsDto {
       'Discloses that the video has realistic altered or AI generated content (YouTube shows its altered or synthetic content label). YouTube asks for it only when the content looks realistic, not for animation or clearly unrealistic content.',
   })
   made_with_ai?: boolean;
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.categoryId)
+  @Matches(/^\d+$/)
+  @JSONSchema({
+    description:
+      'YouTube video category id (for example "1" for Film & Animation, "27" for Education). Left to YouTube when empty',
+  })
+  categoryId?: string;
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.defaultLanguage)
+  @Matches(YOUTUBE_LANGUAGE)
+  @JSONSchema({
+    description:
+      'Language of the title and description, as a BCP-47 code (for example "tr" or "en-US")',
+  })
+  defaultLanguage?: string;
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.defaultAudioLanguage)
+  @Matches(YOUTUBE_LANGUAGE)
+  @JSONSchema({
+    description:
+      'Language spoken in the video, as a BCP-47 code (for example "tr" or "en-US")',
+  })
+  defaultAudioLanguage?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description:
+      'Notifies the channel subscribers about the new video. Defaults to true',
+  })
+  notifySubscribers?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description:
+      'Declares that the video contains paid product placement. Sent with every upload, defaults to false',
+  })
+  hasPaidProductPlacement?: boolean;
 }
