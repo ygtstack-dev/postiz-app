@@ -19,6 +19,7 @@ import { Checkbox } from '@gitroom/react/form/checkbox';
 import { YoutubePreview } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.preview';
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
+import { YoutubePlaylist } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.playlist';
 const type = [
   {
     label: 'Public',
@@ -51,6 +52,7 @@ const YoutubeSettings: FC = () => {
   // the thumbnail is set from the media settings now, older posts may still
   // carry one here, and it wins over the media thumbnail
   const thumbnail = useWatch({ control, name: 'thumbnail' });
+  const playlistId = useWatch({ control, name: 'playlistId' });
   // the post text is the video description (snippet.description), cleaned
   // the same way as when it is posted
   const description = useMemo(() => {
@@ -128,6 +130,18 @@ const YoutubeSettings: FC = () => {
         placeholder="tr"
         {...register('defaultAudioLanguage')}
       />
+      <YoutubePlaylist {...register('playlistId')} />
+      {!!playlistId && (
+        <Input
+          label="Position in the playlist (empty for the end)"
+          type="number"
+          min={0}
+          {...register('playlistPosition', {
+            setValueAs: (v) =>
+              v === '' || v === null || v === undefined ? undefined : Number(v),
+          })}
+        />
+      )}
       <div className="flex flex-col gap-[18px]">
         <Checkbox
           label={t('youtube_notify_subscribers', 'Notify subscribers')}

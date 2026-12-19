@@ -14,6 +14,7 @@ const UPLOAD_URL = 'https://upload.youtube.test/session/1';
 
 const mockGoogle = (
   overrides: {
+    probe?: () => Response;
     playlistItems?: () => Response;
     playlistInsert?: () => Response;
   } = {}
@@ -38,7 +39,9 @@ const mockGoogle = (
 
     if (url === UPLOAD_URL) {
       if (String(init.headers['Content-Range']).startsWith('bytes */')) {
-        return new Response(null, { status: 308 });
+        return overrides.probe
+          ? overrides.probe()
+          : new Response(null, { status: 308 });
       }
       return new Response(JSON.stringify({ id: 'video-1' }), { status: 200 });
     }
@@ -181,6 +184,113 @@ describe('YoutubeProvider', () => {
       const off = mockGoogle();
       await publish({ notifySubscribers: false });
       expect(sessionRequest(off).query.get('notifySubscribers')).toBe('false');
+    });
+  });
+
+  describe('playlist', () => {
+    const inserts = (calls: Call[]) =>
+      calls.filter(
+        (c) =>
+          c.url.startsWith(
+            'https://www.googleapis.com/youtube/v3/playlistItems'
+          ) && c.method === 'POST'
+      );
+
+    it('adds the uploaded video to the playlist once', async () => {
+      const calls = mockGoogle();
+
+      const [result] = await publish({
+        playlistId: 'PL123',
+        playlistPosition: 4,
+      });
+
+      expect(result.status).toBe('success');
+      expect(result.postId).toBe('video-1');
+      expect(inserts(calls)).toHaveLength(1);
+      expect(JSON.parse(inserts(calls)[0].body)).toEqual({
+        snippet: {
+          playlistId: 'PL123',
+          position: 4,
+          resourceId: { kind: 'youtube#video', videoId: 'video-1' },
+        },
+      });
+    });
+
+    it('does not add the video again when it is already in the playlist', async () => {
+      const calls = mockGoogle({
+        playlistItems: () =>
+          new Response(JSON.stringify({ items: [{ id: 'item-1' }] }), {
+            status: 200,
+          }),
+      });
+
+      await publish({ playlistId: 'PL123' });
+
+      expect(inserts(calls)).toHaveLength(0);
+    });
+
+    it('keeps the post successful when the playlist insert fails', async () => {
+      const calls = mockGoogle({
+        playlistInsert: () =>
+          new Response(
+            JSON.stringify({
+              error: { code: 404, message: 'playlistNotFound' },
+            }),
+            { status: 404 }
+          ),
+      });
+
+      const [result] = await publish({ playlistId: 'PL123' });
+
+      expect(inserts(calls)).toHaveLength(1);
+      expect(result.status).toBe('success');
+      expect(result.releaseURL).toBe('https://www.youtube.com/watch?v=video-1');
+    });
+
+    it('adds the video when the status check finds the upload completed', async () => {
+      const calls = mockGoogle({
+        probe: () =>
+          new Response(JSON.stringify({ id: 'video-1' }), { status: 200 }),
+      });
+      const provider = new YoutubeProvider();
+      const pendingData = {
+        uploadUri: UPLOAD_URL,
+        videoSize: 1024,
+        path: videoPath,
+        uploadedBytes: 1024,
+        thumbnail: '',
+        playlistId: 'PL123',
+      };
+
+      const check = await provider.checkPostStatus(
+        'token',
+        pendingData,
+        {} as any
+      );
+      expect(check.status).toBe('ready');
+      expect(inserts(calls)).toHaveLength(0);
+
+      const result = await provider.finalizePost(
+        'token',
+        (check as any).pendingData,
+        {} as any
+      );
+      expect(result).toEqual({
+        status: 'completed',
+        postId: 'video-1',
+        releaseURL: 'https://www.youtube.com/watch?v=video-1',
+      });
+      expect(inserts(calls)).toHaveLength(1);
+    });
+
+    it('does not touch playlists without a playlist', async () => {
+      const calls = mockGoogle();
+
+      await publish({});
+
+      expect(
+        calls.filter((c) => c.url.includes('/youtube/v3/playlistItems'))
+      ).toHaveLength(0);
     });
   });
 });

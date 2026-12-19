@@ -3,10 +3,12 @@ import {
   IsBoolean,
   IsDefined,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
+  Min,
   MinLength,
   registerDecorator,
   ValidateIf,
@@ -166,4 +168,21 @@ export class YoutubeSettingsDto {
       'Declares that the video contains paid product placement. Sent with every upload, defaults to false',
   })
   hasPaidProductPlacement?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @JSONSchema({
+    description:
+      'Id of one of the channel playlists (from the "playlists" tool) to add the video to once it is uploaded. A failure to add it does not fail the post',
+  })
+  playlistId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @JSONSchema({
+    description:
+      'Zero-based position of the video in the playlist. Added at the end when empty',
+  })
+  playlistPosition?: number;
 }

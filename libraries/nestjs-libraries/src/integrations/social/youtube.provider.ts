@@ -28,6 +28,7 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -667,6 +668,92 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     return { status: 'pending', pendingData: next };
   }
 
+  @Tool({ description: 'List of playlists', dataSchema: [] })
+  async playlists(accessToken: string) {
+    const playlists: { id: string; name: string }[] = [];
+    let pageToken = '';
+
+    do {
+      const { items, nextPageToken } = await (
+        await this.fetch(
+          `https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50${
+            pageToken ? `&pageToken=${pageToken}` : ''
+          }`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        )
+      ).json();
+
+      playlists.push(
+        ...(items || []).map((item: any) => ({
+          id: item.id,
+          name: item.snippet?.title || item.id,
+        }))
+      );
+      pageToken = nextPageToken || '';
+    } while (pageToken && playlists.length < 500);
+
+    return playlists;
+  }
+
+  // The video is live at this point, so a playlist that is gone or refused
+  // never fails the post. Looking the video up first keeps a retried
+  // finalizePost from adding it twice.
+  private async youtubeAddToPlaylist(
+    accessToken: string,
+    videoId: string,
+    pendingData: { playlistId?: string; playlistPosition?: number }
+  ) {
+    if (!pendingData.playlistId) {
+      return;
+    }
+
+    try {
+      const { items } = await (
+        await this.fetch(
+          `https://www.googleapis.com/youtube/v3/playlistItems?part=id&playlistId=${encodeURIComponent(
+            pendingData.playlistId
+          )}&videoId=${videoId}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        )
+      ).json();
+
+      if (items?.length) {
+        return;
+      }
+
+      await this.fetch(
+        'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+          },
+          body: JSON.stringify({
+            snippet: {
+              playlistId: pendingData.playlistId,
+              ...(typeof pendingData.playlistPosition === 'number'
+                ? { position: pendingData.playlistPosition }
+                : {}),
+              resourceId: { kind: 'youtube#video', videoId },
+            },
+          }),
+        }
+      );
+    } catch (err) {
+      console.warn('YouTube did not add the video to the playlist', {
+        videoId,
+        playlistId: pendingData.playlistId,
+        youtube: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+    }
+  }
+
   async postPending(
     id: string,
     accessToken: string,
@@ -757,6 +844,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           thumbnail:
             settings?.thumbnail?.path || firstPost?.media?.[0]?.thumbnail || '',
           postDbId: firstPost.id,
+          ...(settings?.playlistId
+            ? {
+                playlistId: settings.playlistId,
+                ...(typeof settings.playlistPosition === 'number'
+                  ? { playlistPosition: settings.playlistPosition }
+                  : {}),
+              }
+            : {}),
         },
       },
     ];
@@ -773,6 +868,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       videoId?: string;
       postDbId?: string;
       processingSince?: number;
+      playlistId?: string;
+      playlistPosition?: number;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -806,6 +903,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         });
       }
 
+      // adding it to the playlist is left to finalizePost
+      if (pendingData.playlistId) {
+        return {
+          status: 'ready',
+          pendingData: { ...pendingData, videoId: probe.videoId },
+        };
+      }
+
       return {
         status: 'completed',
         postId: probe.videoId,
@@ -831,6 +936,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       videoId?: string;
       postDbId?: string;
       processingSince?: number;
+      playlistId?: string;
+      playlistPosition?: number;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -953,6 +1060,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     }
 
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
+
+    await this.youtubeAddToPlaylist(accessToken, videoId, pendingData);
 
     if (pendingData.thumbnail) {
       const { client, youtube } = clientAndYoutube();
