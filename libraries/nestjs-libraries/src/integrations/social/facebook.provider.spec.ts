@@ -1,0 +1,432 @@
+import { FacebookProvider } from '@gitroom/nestjs-libraries/integrations/social/facebook.provider';
+import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
+
+jest.mock('@gitroom/helpers/utils/timer', () => ({
+  timer: () => Promise.resolve(),
+}));
+
+const box = (type: string, payload: Buffer) => {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(payload.length + 8, 0);
+  header.write(type, 4, 'latin1');
+  return Buffer.concat([header, payload]);
+};
+
+const mp4 = (seconds: number, moovAtEnd = false) => {
+  const timescale = 1000;
+  const mvhd = Buffer.alloc(100);
+  mvhd.writeUInt32BE(0, 0);
+  mvhd.writeUInt32BE(timescale, 12);
+  mvhd.writeUInt32BE(Math.round(seconds * timescale), 16);
+  const ftyp = box('ftyp', Buffer.from('isom\0\0\0\0isomavc1', 'latin1'));
+  const moov = box('moov', box('mvhd', mvhd));
+  const mdat = box('mdat', Buffer.alloc(4096, 7));
+  return moovAtEnd
+    ? Buffer.concat([ftyp, mdat, moov])
+    : Buffer.concat([ftyp, moov, mdat]);
+};
+
+const VIDEO_URL = 'https://cdn.test/uploads/episode.mp4';
+const GRAPH = 'https://graph.facebook.com/v25.0';
+
+type Call = { url: URL; method: string; headers: any; body: any };
+
+const graphError = (code: number, subcode?: number, message = 'error') =>
+  new Response(
+    JSON.stringify({
+      error: {
+        message,
+        type: 'OAuthException',
+        code,
+        ...(subcode ? { error_subcode: subcode } : {}),
+      },
+    }),
+    { status: 400 }
+  );
+
+const mockMeta = (
+  file: Buffer | undefined,
+  overrides: {
+    start?: () => Response;
+    readAfterFinish?: (attempt: number) => Response;
+  } = {}
+) => {
+  const calls: Call[] = [];
+  let finished = false;
+  let readsAfterFinish = 0;
+
+  global.fetch = jest.fn(async (input: any, init: any = {}) => {
+    const url = new URL(String(input));
+    const method = init.method || 'GET';
+    calls.push({ url, method, headers: init.headers || {}, body: init.body });
+
+    if (url.href === VIDEO_URL) {
+      if (!file) {
+        return new Response('not found', { status: 404 });
+      }
+      if (method === 'HEAD') {
+        return new Response(null, {
+          status: 200,
+          headers: { 'content-length': String(file.length) },
+        });
+      }
+      const [start, end] = init.headers.Range.replace('bytes=', '')
+        .split('-')
+        .map(Number);
+      return new Response(file.subarray(start, end + 1), { status: 206 });
+    }
+
+    if (url.pathname === '/v25.0/page-1/video_reels') {
+      if (url.searchParams.get('upload_phase') === 'start') {
+        return overrides.start
+          ? overrides.start()
+          : new Response(
+              JSON.stringify({
+                video_id: 'reel-1',
+                upload_url:
+                  'https://rupload.facebook.com/video-upload/v25.0/reel-1',
+              }),
+              { status: 200 }
+            );
+      }
+      finished = true;
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+
+    if (url.href.startsWith('https://rupload.facebook.com/')) {
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+
+    if (url.pathname === '/v25.0/reel-1' && method === 'GET') {
+      if (!finished) {
+        return new Response(
+          JSON.stringify({
+            status: {
+              video_status: 'upload_complete',
+              uploading_phase: { status: 'complete' },
+              processing_phase: { status: 'not_started' },
+              publishing_phase: { status: 'not_started' },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      readsAfterFinish++;
+      if (overrides.readAfterFinish) {
+        return overrides.readAfterFinish(readsAfterFinish);
+      }
+      return new Response(
+        JSON.stringify({
+          status: {
+            video_status: 'ready',
+            uploading_phase: { status: 'complete' },
+            processing_phase: { status: 'complete' },
+            publishing_phase: {
+              status: 'complete',
+              publish_status: 'published',
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (url.pathname === '/v25.0/page-1/videos') {
+      return new Response(
+        JSON.stringify({ id: 'video-9', permalink_url: '/reel/video-9' }),
+        { status: 200 }
+      );
+    }
+
+    if (url.pathname === '/v25.0/video-9' && method === 'GET') {
+      return new Response(
+        JSON.stringify({ status: { video_status: 'ready' } }),
+        { status: 200 }
+      );
+    }
+
+    if (url.pathname === '/v27.0/video-9' && method === 'GET') {
+      return new Response(JSON.stringify({ post_id: 'post-9' }), {
+        status: 200,
+      });
+    }
+
+    if (url.pathname === '/v27.0/page-1_post-9' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+
+    throw new Error(`Unexpected request ${method} ${url.href}`);
+  }) as any;
+
+  return calls;
+};
+
+const finishCall = (calls: Call[]) =>
+  calls.find(
+    (c) =>
+      c.url.pathname === '/v25.0/page-1/video_reels' &&
+      c.url.searchParams.get('upload_phase') !== 'start'
+  );
+
+const videosCall = (calls: Call[]) =>
+  calls.find((c) => c.url.pathname === '/v25.0/page-1/videos');
+
+describe('FacebookProvider video posts', () => {
+  const originalFetch = global.fetch;
+
+  beforeEach(() => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const details = (settings: Partial<FacebookDto>) => [
+    {
+      id: 'post-1',
+      message: 'Episode description',
+      settings: { post_type: 'post', ...settings } as FacebookDto,
+      media: [{ type: 'video' as const, path: VIDEO_URL }],
+    },
+  ];
+
+  const publish = (settings: Partial<FacebookDto>) =>
+    new FacebookProvider().post('page-1', 'token', details(settings), {
+      internalId: 'page-1',
+    } as any);
+
+  describe('a video of 90 seconds or less', () => {
+    it('is published through the Reels API', async () => {
+      const calls = mockMeta(mp4(75));
+
+      const [result] = await publish({ title: 'Episode 1' });
+
+      expect(videosCall(calls)).toBeUndefined();
+      const upload = calls.find((c) =>
+        c.url.href.startsWith('https://rupload.facebook.com/')
+      )!;
+      expect(upload.headers).toMatchObject({
+        Authorization: 'OAuth token',
+        file_url: VIDEO_URL,
+      });
+      const finish = JSON.parse(finishCall(calls)!.body);
+      expect(finish).toEqual({
+        upload_phase: 'finish',
+        video_id: 'reel-1',
+        video_state: 'PUBLISHED',
+        description: 'Episode description',
+        title: 'Episode 1',
+      });
+      expect(result).toEqual({
+        id: 'post-1',
+        postId: 'reel-1',
+        releaseURL: 'https://www.facebook.com/reel/reel-1',
+        status: 'success',
+      });
+    });
+
+    it('carries the AI label in the finish call only when made_with_ai is on', async () => {
+      const calls = mockMeta(mp4(75));
+
+      await publish({ made_with_ai: true });
+
+      expect(JSON.parse(finishCall(calls)!.body).is_ai_generated).toBe(true);
+    });
+
+    it('reads the length when moov comes after the media data', async () => {
+      const calls = mockMeta(mp4(89.9, true));
+
+      await publish({});
+
+      expect(finishCall(calls)).toBeDefined();
+      expect(videosCall(calls)).toBeUndefined();
+    });
+
+    it('treats exactly 90.0 seconds as a Reel', async () => {
+      const calls = mockMeta(mp4(90));
+
+      await publish({});
+
+      expect(finishCall(calls)).toBeDefined();
+    });
+
+    it('goes to /videos when reels_mode is "videos"', async () => {
+      const calls = mockMeta(mp4(75));
+
+      await publish({ reels_mode: 'videos' });
+
+      expect(videosCall(calls)).toBeDefined();
+      expect(finishCall(calls)).toBeUndefined();
+    });
+
+    it('waits through the transient "does not exist" read after finish', async () => {
+      const calls = mockMeta(mp4(75), {
+        readAfterFinish: (attempt) =>
+          attempt < 3
+            ? graphError(
+                100,
+                33,
+                "Unsupported get request. Object with ID 'reel-1' does not exist"
+              )
+            : new Response(
+                JSON.stringify({
+                  status: {
+                    video_status: 'ready',
+                    publishing_phase: { status: 'complete' },
+                  },
+                }),
+                { status: 200 }
+              ),
+      });
+
+      const [result] = await publish({});
+
+      expect(result.status).toBe('success');
+      expect(result.releaseURL).toBe('https://www.facebook.com/reel/reel-1');
+      expect(
+        calls.filter(
+          (c) => c.url.pathname === '/v25.0/reel-1' && c.method === 'GET'
+        ).length
+      ).toBeGreaterThanOrEqual(4);
+    });
+
+    it('never asks for a second finish once publishing started', async () => {
+      global.fetch = jest.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              status: {
+                video_status: 'processing',
+                uploading_phase: { status: 'complete' },
+                publishing_phase: { status: 'in_progress' },
+              },
+            }),
+            { status: 200 }
+          )
+      ) as any;
+
+      const check = await new FacebookProvider().checkPostStatus(
+        'token',
+        { postType: 'reel', videoId: 'reel-1', finished: false } as any,
+        { internalId: 'page-1' } as any
+      );
+
+      expect(check).toEqual({
+        status: 'pending',
+        pendingData: { postType: 'reel', videoId: 'reel-1', finished: true },
+      });
+    });
+
+    it('explains the 30 Reels per day limit', async () => {
+      mockMeta(mp4(75), {
+        start: () =>
+          graphError(
+            613,
+            undefined,
+            'Calls to this api have exceeded the rate limit.'
+          ),
+      });
+
+      await expect(publish({})).rejects.toThrow(/30 Reels/);
+    });
+
+    it('fails the post when Facebook could not publish the Reel', async () => {
+      mockMeta(mp4(75), {
+        readAfterFinish: () =>
+          new Response(
+            JSON.stringify({
+              status: {
+                video_status: 'error',
+                processing_phase: { status: 'error' },
+                publishing_phase: { status: 'not_started' },
+              },
+            }),
+            { status: 200 }
+          ),
+      });
+
+      await expect(publish({})).rejects.toThrow(/could not publish the Reel/);
+    });
+  });
+
+  describe('a video longer than 90 seconds', () => {
+    it('keeps the /videos upload exactly as before', async () => {
+      const calls = mockMeta(mp4(95));
+
+      const [result] = await publish({ title: 'Episode 2' });
+
+      expect(calls.some((c) => c.url.pathname.endsWith('/video_reels'))).toBe(
+        false
+      );
+      const upload = videosCall(calls)!;
+      expect(upload.url.searchParams.get('fields')).toBe('id,permalink_url');
+      expect(JSON.parse(upload.body)).toEqual({
+        file_url: VIDEO_URL,
+        description: 'Episode description',
+        title: 'Episode 2',
+        published: true,
+      });
+      expect(result).toEqual({
+        id: 'post-1',
+        postId: 'video-9',
+        releaseURL: 'https://www.facebook.com/reel/video-9',
+        status: 'success',
+      });
+    });
+
+    it('keeps the AI label edit of the /videos path', async () => {
+      mockMeta(mp4(95));
+
+      const [response] = await new FacebookProvider().postPending(
+        'page-1',
+        'token',
+        details({ made_with_ai: true }),
+        { internalId: 'page-1' } as any
+      );
+
+      expect(response.status).toBe('pending');
+      expect(response.pendingData).toMatchObject({
+        postType: 'video',
+        videoId: 'video-9',
+      });
+    });
+  });
+
+  describe('a video shorter than 3 seconds', () => {
+    it('goes to /videos', async () => {
+      const calls = mockMeta(mp4(2.5));
+
+      await publish({});
+
+      expect(videosCall(calls)).toBeDefined();
+      expect(finishCall(calls)).toBeUndefined();
+    });
+  });
+
+  describe('a video whose length cannot be read', () => {
+    it('goes to /videos when the file cannot be fetched', async () => {
+      const calls = mockMeta(undefined);
+
+      await publish({});
+
+      expect(videosCall(calls)).toBeDefined();
+      expect(finishCall(calls)).toBeUndefined();
+    });
+
+    it('goes to /videos when the file has no movie header', async () => {
+      const calls = mockMeta(
+        Buffer.concat([
+          box('ftyp', Buffer.from('isom\0\0\0\0isom', 'latin1')),
+          box('mdat', Buffer.alloc(512, 1)),
+        ])
+      );
+
+      await publish({});
+
+      expect(videosCall(calls)).toBeDefined();
+      expect(finishCall(calls)).toBeUndefined();
+    });
+  });
+});

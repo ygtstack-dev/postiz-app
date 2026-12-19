@@ -29,6 +29,17 @@ const postType = [
   },
 ];
 
+const reelsMode = [
+  {
+    value: 'auto',
+    label: 'Auto (Reel up to 90 seconds, Page video when longer)',
+  },
+  {
+    value: 'videos',
+    label: 'Page video',
+  },
+];
+
 export const FacebookSettings = () => {
   const t = useT();
   const { register, watch, setValue } = useSettings();
@@ -79,6 +90,19 @@ export const FacebookSettings = () => {
             label={'Video Title (only for video Post)'}
             {...register('title')}
           />
+          <Select
+            label="Video Format (only for video Post)"
+            hideErrors
+            {...register('reels_mode', {
+              value: 'auto',
+            })}
+          >
+            {reelsMode.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </Select>
         </>
       )}
 

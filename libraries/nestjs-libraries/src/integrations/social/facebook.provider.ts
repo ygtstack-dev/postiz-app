@@ -16,6 +16,7 @@ import {
   BadBody,
   SocialAbstract,
   ValidityMedia,
+  stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import {
   FacebookDto,
@@ -59,6 +60,9 @@ const META_AI_DISCLOSURE_API_VERSION = 'v27.0';
 const AI_DISCLOSURE_TIMEOUT = 30_000;
 // Below the 8 minutes the blocking post() of the old workflows waits
 const AI_VIDEO_WAIT = 7 * 60 * 1000;
+// The Reels Publishing API only takes videos of 3 to 90 seconds
+const REEL_MIN_SECONDS = 3;
+const REEL_MAX_SECONDS = 90;
 
 @Rules(
   [
@@ -700,7 +704,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   override async checkPostStatus(
     accessToken: string,
     pendingData: {
-      postType: 'story' | 'video';
+      postType: 'story' | 'video' | 'reel';
       items: { kind: 'video' | 'photo'; mediaId: string }[];
       publishedCount: number;
       lastPostId: string;
@@ -709,11 +713,18 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       started?: number;
       attempting?: number | null;
       confirmed?: boolean;
+      description?: string;
+      title?: string;
+      finished?: boolean;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
     if (pendingData.postType === 'video') {
       return this.checkAiVideoStatus(accessToken, pendingData);
+    }
+
+    if (pendingData.postType === 'reel') {
+      return this.checkReelStatus(accessToken, pendingData);
     }
 
     // A confirmed publish attempt died without reporting its result: Facebook
@@ -755,7 +766,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   override async finalizePost(
     accessToken: string,
     pendingData: {
-      postType: 'story' | 'video';
+      postType: 'story' | 'video' | 'reel';
       items: { kind: 'video' | 'photo'; mediaId: string }[];
       publishedCount: number;
       lastPostId: string;
@@ -764,6 +775,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       started?: number;
       attempting?: number | null;
       confirmed?: boolean;
+      description?: string;
+      title?: string;
+      finished?: boolean;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -778,6 +792,32 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         status: 'completed',
         postId: pendingData.videoId,
         releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
+      };
+    }
+
+    if (pendingData.postType === 'reel') {
+      await this.fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${integration.internalId}/video_reels?access_token=${accessToken}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            upload_phase: 'finish',
+            video_id: pendingData.videoId,
+            video_state: 'PUBLISHED',
+            description: pendingData.description,
+            ...(pendingData.title ? { title: pendingData.title } : {}),
+            ...(pendingData.madeWithAi ? { is_ai_generated: true } : {}),
+          }),
+        },
+        'publish reel'
+      );
+
+      return {
+        status: 'pending',
+        pendingData: { ...pendingData, finished: true },
       };
     }
 
@@ -1018,12 +1058,177 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // A graph read right after a Reel upload or publish can answer that the
+  // video does not exist yet (code 100, subcode 33): it shows up moments later.
+  private isReelNotReadableYet(err: unknown) {
+    const json = String((err as any)?.details?.[0]?.json || '');
+    return (
+      err instanceof BadBody &&
+      /"code":\s*100\b/.test(json) &&
+      /"error_subcode":\s*33\b/.test(json)
+    );
+  }
+
+  // Once the finish call went through (even when its answer was lost), the
+  // publishing phase has started: from then on this never answers 'ready'
+  // again, so the finish call is never sent twice.
+  private async checkReelStatus(
+    accessToken: string,
+    pendingData: { videoId?: string; finished?: boolean }
+  ): Promise<PendingCheckResponse> {
+    let status: any;
+    try {
+      ({ status } = await (
+        await this.fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pendingData.videoId}?fields=status&access_token=${accessToken}`,
+          undefined,
+          '',
+          0,
+          true
+        )
+      ).json());
+    } catch (err) {
+      if (this.isReelNotReadableYet(err)) {
+        return { status: 'pending', pendingData };
+      }
+      throw err;
+    }
+
+    if (
+      status?.video_status === 'error' ||
+      status?.uploading_phase?.status === 'error' ||
+      status?.processing_phase?.status === 'error' ||
+      status?.publishing_phase?.status === 'error'
+    ) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify({ status }),
+        '{}',
+        'Facebook could not publish the Reel'
+      );
+    }
+
+    if (status?.publishing_phase?.status === 'complete') {
+      return {
+        status: 'completed',
+        postId: pendingData.videoId,
+        releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
+      };
+    }
+
+    if (
+      pendingData.finished ||
+      status?.publishing_phase?.status === 'in_progress'
+    ) {
+      return {
+        status: 'pending',
+        pendingData: { ...pendingData, finished: true },
+      };
+    }
+
+    if (
+      status?.uploading_phase?.status === 'complete' ||
+      status?.video_status === 'upload_complete'
+    ) {
+      return { status: 'ready', pendingData };
+    }
+
+    return { status: 'pending', pendingData };
+  }
+
+  private async publishAsReel(post: PostDetails<FacebookDto>) {
+    if (post?.settings?.reels_mode === 'videos') {
+      return false;
+    }
+
+    const path = post.media![0].path;
+    const duration = await this.videoDuration(path, this.identifier);
+    if (duration === undefined) {
+      console.warn(
+        'Facebook could not read the video length, publishing it as a Page video',
+        { path: stripQuery(path) }
+      );
+      return false;
+    }
+
+    return duration >= REEL_MIN_SECONDS && duration <= REEL_MAX_SECONDS;
+  }
+
+  // Facebook pulls file_url itself; the Reel stays invisible until
+  // finalizePost sends the finish call.
+  private async startReel(
+    id: string,
+    accessToken: string,
+    post: PostDetails<FacebookDto>
+  ): Promise<PostResponse[]> {
+    let start: { video_id: string; upload_url?: string };
+    try {
+      start = await (
+        await this.fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${id}/video_reels?upload_phase=start&access_token=${accessToken}`,
+          {
+            method: 'POST',
+          },
+          'start reel upload'
+        )
+      ).json();
+    } catch (err) {
+      const json = String((err as any)?.details?.[0]?.json || '');
+      if (err instanceof BadBody && /"code":\s*613\b/.test(json)) {
+        throw new BadBody(
+          this.identifier,
+          json,
+          '{}',
+          'Facebook allows 30 Reels per Page in 24 hours through the API. Try again later, or set the video format to Page video'
+        );
+      }
+      throw err;
+    }
+
+    await this.fetch(
+      start.upload_url ||
+        `https://rupload.facebook.com/video-upload/${META_GRAPH_API_VERSION}/${start.video_id}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `OAuth ${accessToken}`,
+          file_url: post.media![0].path,
+        },
+      },
+      'upload reel'
+    );
+
+    return [
+      {
+        id: post.id,
+        postId: '',
+        releaseURL: '',
+        status: 'pending',
+        pendingData: {
+          postType: 'reel',
+          videoId: start.video_id,
+          description: post.message,
+          ...(post?.settings?.title ? { title: post.settings.title } : {}),
+          madeWithAi: this.assetBoolean(post?.settings?.made_with_ai),
+          finished: false,
+        },
+      },
+    ];
+  }
+
   private async postNonStory(
     id: string,
     accessToken: string,
     postDetails: PostDetails<FacebookDto>[]
   ): Promise<PostResponse[]> {
     const [firstPost] = postDetails;
+
+    if (
+      hasExtension(firstPost?.media?.[0]?.path, 'mp4') &&
+      (await this.publishAsReel(firstPost))
+    ) {
+      return this.startReel(id, accessToken, firstPost);
+    }
 
     let finalId = '';
     let finalUrl = '';

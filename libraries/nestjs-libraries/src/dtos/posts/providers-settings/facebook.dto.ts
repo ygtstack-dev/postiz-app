@@ -135,4 +135,12 @@ export class FacebookDto {
       'Labels the post or story as AI generated.',
   })
   made_with_ai?: boolean;
+
+  @IsIn(['auto', 'videos'])
+  @IsOptional()
+  @JSONSchema({
+    description:
+      'How a video (non-story) post is published: "auto" (the default) publishes an mp4 of 3 to 90 seconds as a Reel through the Reels API and anything longer, or whose length cannot be read, as a Page video; "videos" always publishes a Page video',
+  })
+  reels_mode?: 'auto' | 'videos';
 }
