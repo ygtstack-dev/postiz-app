@@ -8,6 +8,7 @@ import {
   PendingCheckResponse,
   PostDetails,
   PostResponse,
+  ProviderFeature,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -87,6 +88,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     'pages_manage_engagement',
     'pages_read_engagement',
     'read_insights',
+    'pages_read_user_content',
+  ];
+  features: ProviderFeature[] = [
+    {
+      key: 'video_cover',
+      title: 'Video covers',
+      description:
+        'Postiz now needs one more Facebook permission to set the cover of video posts. Without it videos keep the cover Facebook picks.',
+      scopes: ['pages_read_user_content'],
+      pages: ['calendar'],
+    },
   ];
   // automations: page webhooks and private replies to comments
   optionalScopes = ['pages_manage_metadata', 'pages_messaging'];
@@ -716,6 +728,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       description?: string;
       title?: string;
       finished?: boolean;
+      thumbnail?: string;
+      published?: boolean;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -778,6 +792,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       description?: string;
       title?: string;
       finished?: boolean;
+      thumbnail?: string;
+      published?: boolean;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -785,6 +801,26 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await this.markVideoAsAiGenerated(
         integration.internalId,
         pendingData.videoId,
+        accessToken
+      );
+
+      await this.setVideoCover(
+        pendingData.videoId,
+        pendingData.thumbnail,
+        accessToken
+      );
+
+      return {
+        status: 'completed',
+        postId: pendingData.videoId,
+        releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
+      };
+    }
+
+    if (pendingData.postType === 'reel' && pendingData.published) {
+      await this.setVideoCover(
+        pendingData.videoId,
+        pendingData.thumbnail,
         accessToken
       );
 
@@ -1058,6 +1094,44 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // The video is live at this point: a cover Facebook refuses (or a channel
+  // connected before pages_read_user_content was asked for) never fails it.
+  private async setVideoCover(
+    videoId: string,
+    thumbnail: string | undefined,
+    accessToken: string
+  ) {
+    if (!thumbnail) {
+      return;
+    }
+
+    try {
+      const form = new FormData();
+      form.append(
+        'source',
+        new Blob([await this.readOrFetch(thumbnail)]),
+        stripQuery(thumbnail).split('/').pop() || 'cover.jpg'
+      );
+      form.append('is_preferred', 'true');
+
+      await this.fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/thumbnails?access_token=${accessToken}`,
+        {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
+        },
+        'set video cover'
+      );
+    } catch (err) {
+      console.warn('Facebook did not set the cover of the video', {
+        videoId,
+        facebook: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+    }
+  }
+
   // A graph read right after a Reel upload or publish can answer that the
   // video does not exist yet (code 100, subcode 33): it shows up moments later.
   private isReelNotReadableYet(err: unknown) {
@@ -1074,7 +1148,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   // again, so the finish call is never sent twice.
   private async checkReelStatus(
     accessToken: string,
-    pendingData: { videoId?: string; finished?: boolean }
+    pendingData: {
+      videoId?: string;
+      finished?: boolean;
+      thumbnail?: string;
+    }
   ): Promise<PendingCheckResponse> {
     let status: any;
     try {
@@ -1106,6 +1184,17 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         '{}',
         'Facebook could not publish the Reel'
       );
+    }
+
+    // setting the cover is idempotent, so it may run again on a retry
+    if (
+      status?.publishing_phase?.status === 'complete' &&
+      pendingData.thumbnail
+    ) {
+      return {
+        status: 'ready',
+        pendingData: { ...pendingData, finished: true, published: true },
+      };
     }
 
     if (status?.publishing_phase?.status === 'complete') {
@@ -1211,6 +1300,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           ...(post?.settings?.title ? { title: post.settings.title } : {}),
           madeWithAi: this.assetBoolean(post?.settings?.made_with_ai),
           finished: false,
+          ...(post.media![0].thumbnail
+            ? { thumbnail: post.media![0].thumbnail }
+            : {}),
         },
       },
     ];
@@ -1272,10 +1364,19 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               postType: 'video',
               videoId,
               started: Date.now(),
+              ...(firstPost.media![0].thumbnail
+                ? { thumbnail: firstPost.media![0].thumbnail }
+                : {}),
             },
           },
         ];
       }
+
+      await this.setVideoCover(
+        videoId,
+        firstPost.media![0].thumbnail,
+        accessToken
+      );
     } else {
       const uploadPhotos = !firstPost?.media?.length
         ? []

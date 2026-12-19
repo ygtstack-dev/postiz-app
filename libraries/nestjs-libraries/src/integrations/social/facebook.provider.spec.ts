@@ -1,5 +1,6 @@
 import { FacebookProvider } from '@gitroom/nestjs-libraries/integrations/social/facebook.provider';
 import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
+import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 jest.mock('@gitroom/helpers/utils/timer', () => ({
   timer: () => Promise.resolve(),
@@ -49,6 +50,7 @@ const mockMeta = (
   overrides: {
     start?: () => Response;
     readAfterFinish?: (attempt: number) => Response;
+    thumbnail?: () => Response;
   } = {}
 ) => {
   const calls: Call[] = [];
@@ -138,6 +140,12 @@ const mockMeta = (
       );
     }
 
+    if (url.pathname.endsWith('/thumbnails') && method === 'POST') {
+      return overrides.thumbnail
+        ? overrides.thumbnail()
+        : new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+
     if (url.pathname === '/v25.0/video-9' && method === 'GET') {
       return new Response(
         JSON.stringify({ status: { video_status: 'ready' } }),
@@ -183,19 +191,28 @@ describe('FacebookProvider video posts', () => {
     jest.restoreAllMocks();
   });
 
-  const details = (settings: Partial<FacebookDto>) => [
+  const details = (settings: Partial<FacebookDto>, thumbnail?: string) => [
     {
       id: 'post-1',
       message: 'Episode description',
       settings: { post_type: 'post', ...settings } as FacebookDto,
-      media: [{ type: 'video' as const, path: VIDEO_URL }],
+      media: [
+        {
+          type: 'video' as const,
+          path: VIDEO_URL,
+          ...(thumbnail ? { thumbnail } : {}),
+        },
+      ],
     },
   ];
 
-  const publish = (settings: Partial<FacebookDto>) =>
-    new FacebookProvider().post('page-1', 'token', details(settings), {
-      internalId: 'page-1',
-    } as any);
+  const publish = (settings: Partial<FacebookDto>, thumbnail?: string) =>
+    new FacebookProvider().post(
+      'page-1',
+      'token',
+      details(settings, thumbnail),
+      { internalId: 'page-1' } as any
+    );
 
   describe('a video of 90 seconds or less', () => {
     it('is published through the Reels API', async () => {
@@ -427,6 +444,96 @@ describe('FacebookProvider video posts', () => {
 
       expect(videosCall(calls)).toBeDefined();
       expect(finishCall(calls)).toBeUndefined();
+    });
+  });
+
+  describe('cover', () => {
+    const COVER = 'https://cdn.test/uploads/cover.jpg';
+    const thumbnailCalls = (calls: Call[]) =>
+      calls.filter(
+        (c) => c.url.pathname.endsWith('/thumbnails') && c.method === 'POST'
+      );
+
+    beforeEach(() => {
+      jest
+        .spyOn(SocialAbstract.prototype as any, 'readOrFetch')
+        .mockResolvedValue(Buffer.from('jpeg'));
+    });
+
+    it('sets the cover of a Reel once it is published', async () => {
+      const calls = mockMeta(mp4(75));
+
+      const [result] = await publish({}, COVER);
+
+      const [cover] = thumbnailCalls(calls);
+      expect(cover.url.pathname).toBe('/v25.0/reel-1/thumbnails');
+      expect((cover.body as FormData).get('is_preferred')).toBe('true');
+      expect((cover.body as FormData).get('source')).toBeInstanceOf(Blob);
+      expect(calls.indexOf(cover)).toBeGreaterThan(
+        calls.indexOf(finishCall(calls)!)
+      );
+      expect(result.status).toBe('success');
+    });
+
+    it('sets the cover of a Page video', async () => {
+      const calls = mockMeta(mp4(95));
+
+      const [result] = await publish({}, COVER);
+
+      expect(thumbnailCalls(calls).map((c) => c.url.pathname)).toEqual([
+        '/v25.0/video-9/thumbnails',
+      ]);
+      expect(result.status).toBe('success');
+    });
+
+    it('sets the cover of a Page video after its AI label', async () => {
+      const calls = mockMeta(mp4(95));
+
+      const [result] = await publish({ made_with_ai: true }, COVER);
+
+      const label = calls.findIndex(
+        (c) => c.url.pathname === '/v27.0/page-1_post-9'
+      );
+      const [cover] = thumbnailCalls(calls);
+      expect(label).toBeGreaterThan(-1);
+      expect(calls.indexOf(cover)).toBeGreaterThan(label);
+      expect(result.status).toBe('success');
+    });
+
+    it('keeps the post successful when the cover is refused', async () => {
+      const calls = mockMeta(mp4(75), {
+        thumbnail: () => graphError(200, undefined, '(#200) Permissions error'),
+      });
+
+      const [result] = await publish({}, COVER);
+
+      expect(thumbnailCalls(calls)).toHaveLength(1);
+      expect(result).toMatchObject({
+        status: 'success',
+        releaseURL: 'https://www.facebook.com/reel/reel-1',
+      });
+    });
+
+    it('does not send a cover without a thumbnail', async () => {
+      const reel = mockMeta(mp4(75));
+      await publish({});
+      expect(thumbnailCalls(reel)).toHaveLength(0);
+
+      const video = mockMeta(mp4(95));
+      await publish({});
+      expect(thumbnailCalls(video)).toHaveLength(0);
+    });
+
+    it('asks for the permission the cover needs and offers a reconnect', () => {
+      const provider = new FacebookProvider();
+
+      expect(provider.scopes).toContain('pages_read_user_content');
+      expect(provider.features).toEqual([
+        expect.objectContaining({
+          scopes: ['pages_read_user_content'],
+          pages: ['calendar'],
+        }),
+      ]);
     });
   });
 });
