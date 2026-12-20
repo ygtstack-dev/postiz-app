@@ -1,6 +1,8 @@
 import { FacebookProvider } from '@gitroom/nestjs-libraries/integrations/social/facebook.provider';
 import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
 import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 
 jest.mock('@gitroom/helpers/utils/timer', () => ({
   timer: () => Promise.resolve(),
@@ -51,6 +53,8 @@ const mockMeta = (
     start?: () => Response;
     readAfterFinish?: (attempt: number) => Response;
     thumbnail?: () => Response;
+    captionsList?: () => Response;
+    captionsUpload?: (body: FormData) => Response;
   } = {}
 ) => {
   const calls: Call[] = [];
@@ -143,6 +147,18 @@ const mockMeta = (
     if (url.pathname.endsWith('/thumbnails') && method === 'POST') {
       return overrides.thumbnail
         ? overrides.thumbnail()
+        : new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+
+    if (url.pathname.endsWith('/captions') && method === 'GET') {
+      return overrides.captionsList
+        ? overrides.captionsList()
+        : new Response(JSON.stringify({ data: [] }), { status: 200 });
+    }
+
+    if (url.pathname.endsWith('/captions') && method === 'POST') {
+      return overrides.captionsUpload
+        ? overrides.captionsUpload(init.body)
         : new Response(JSON.stringify({ success: true }), { status: 200 });
     }
 
@@ -534,6 +550,189 @@ describe('FacebookProvider video posts', () => {
           pages: ['calendar'],
         }),
       ]);
+    });
+  });
+
+  describe('captions', () => {
+    const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba dünya\n';
+    const uploads = (calls: Call[]) =>
+      calls.filter(
+        (c) =>
+          c.url.pathname.endsWith('/captions') &&
+          c.method === 'POST' &&
+          (c.body as FormData).has('captions_file')
+      );
+
+    it('uploads the SRT to a Reel once it is published', async () => {
+      const calls = mockMeta(mp4(75));
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      const [upload] = uploads(calls);
+      expect(upload.url.pathname).toBe('/v25.0/reel-1/captions');
+      const file = (upload.body as FormData).get('captions_file') as File;
+      expect(file.name).toBe('captions.tr_TR.srt');
+      expect(await file.text()).toBe(SRT);
+      expect((upload.body as FormData).get('default_locale')).toBe('tr_TR');
+      expect(calls.indexOf(upload)).toBeGreaterThan(
+        calls.indexOf(finishCall(calls)!)
+      );
+      expect(result.status).toBe('success');
+    });
+
+    it('uploads the SRT to a Page video', async () => {
+      const calls = mockMeta(mp4(95));
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      expect(uploads(calls).map((c) => c.url.pathname)).toEqual([
+        '/v25.0/video-9/captions',
+      ]);
+      expect(result.status).toBe('success');
+    });
+
+    it('uploads the SRT to a Page video after its AI label', async () => {
+      const calls = mockMeta(mp4(95));
+
+      const [result] = await publish({
+        made_with_ai: true,
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      const label = calls.findIndex(
+        (c) => c.url.pathname === '/v27.0/page-1_post-9'
+      );
+      expect(label).toBeGreaterThan(-1);
+      expect(calls.indexOf(uploads(calls)[0])).toBeGreaterThan(label);
+      expect(result.status).toBe('success');
+    });
+
+    it('keeps the post successful when the captions are refused', async () => {
+      const calls = mockMeta(mp4(75), {
+        captionsUpload: () => graphError(482, undefined, 'locale applied'),
+      });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      expect(uploads(calls)).toHaveLength(1);
+      expect(result).toMatchObject({
+        status: 'success',
+        releaseURL: 'https://www.facebook.com/reel/reel-1',
+      });
+      expect(console.warn).toHaveBeenCalledWith(
+        'Facebook did not add the captions to the video',
+        expect.objectContaining({ videoId: 'reel-1' })
+      );
+    });
+
+    it('removes the automatic captions of the language before the upload', async () => {
+      const calls = mockMeta(mp4(75), {
+        captionsList: () =>
+          new Response(
+            JSON.stringify({
+              data: [{ locale: 'tr_TR', is_auto_generated: true }],
+            }),
+            { status: 200 }
+          ),
+      });
+
+      await publish({ captions: SRT, captions_language: 'tr_TR' });
+
+      const posts = calls.filter(
+        (c) => c.url.pathname.endsWith('/captions') && c.method === 'POST'
+      );
+      expect(posts).toHaveLength(2);
+      expect((posts[0].body as FormData).get('locales_to_delete')).toBe(
+        '["tr_TR"]'
+      );
+      expect((posts[0].body as FormData).has('captions_file')).toBe(false);
+      expect((posts[1].body as FormData).has('captions_file')).toBe(true);
+    });
+
+    it('does not upload a second file for a language that has one', async () => {
+      const calls = mockMeta(undefined, {
+        captionsList: () =>
+          new Response(
+            JSON.stringify({
+              data: [{ locale: 'tr_TR', is_auto_generated: false }],
+            }),
+            { status: 200 }
+          ),
+      });
+
+      const result = await new FacebookProvider().uploadCaptions(
+        'token',
+        'video-3',
+        { srt: SRT, language: 'tr_TR' },
+        { internalId: 'page-1' } as any
+      );
+
+      expect(result).toBe('exists');
+      expect(uploads(calls)).toHaveLength(0);
+    });
+
+    it('uploads to a video published outside of Postiz', async () => {
+      const calls = mockMeta(undefined);
+
+      const result = await new FacebookProvider().uploadCaptions(
+        'token',
+        'video-3',
+        { srt: SRT, language: 'tr_TR' },
+        { internalId: 'page-1' } as any
+      );
+
+      expect(result).toBe('uploaded');
+      expect(uploads(calls)[0].url.pathname).toBe('/v25.0/video-3/captions');
+    });
+
+    it('refuses a file over the 200 KB Facebook takes', async () => {
+      const calls = mockMeta(undefined);
+
+      await expect(
+        new FacebookProvider().uploadCaptions(
+          'token',
+          'video-3',
+          { srt: SRT + 'ş'.repeat(103 * 1024), language: 'tr_TR' },
+          { internalId: 'page-1' } as any
+        )
+      ).rejects.toThrow('200 KB');
+      expect(uploads(calls)).toHaveLength(0);
+    });
+
+    it('does not touch captions without an SRT', async () => {
+      const reel = mockMeta(mp4(75));
+      await publish({ captions_language: 'tr_TR' });
+      expect(
+        reel.filter((c) => c.url.pathname.endsWith('/captions'))
+      ).toHaveLength(0);
+
+      const video = mockMeta(mp4(95));
+      await publish({});
+      expect(
+        video.filter((c) => c.url.pathname.endsWith('/captions'))
+      ).toHaveLength(0);
+    });
+
+    it('asks for a Facebook locale with the captions', () => {
+      const errors = validateSync(
+        plainToInstance(FacebookDto, {
+          post_type: 'post',
+          captions: SRT,
+          captions_language: 'tr',
+        })
+      );
+
+      expect(errors.map((e) => e.property)).toContain('captions_language');
     });
   });
 });

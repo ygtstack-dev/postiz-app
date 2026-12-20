@@ -17,6 +17,7 @@ import { useIntegration } from '@gitroom/frontend/components/launches/helpers/us
 import { FacebookPreview } from '@gitroom/frontend/components/new-launch/providers/facebook/facebook.preview';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useEffect } from 'react';
+import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 
 const postType = [
   {
@@ -103,6 +104,7 @@ export const FacebookSettings = () => {
               </option>
             ))}
           </Select>
+          {hasMedia && <SrtCaptions languagePlaceholder="tr_TR" />}
         </>
       )}
 

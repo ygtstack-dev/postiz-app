@@ -1,8 +1,10 @@
 import {
   IsBoolean,
+  IsDefined,
   IsIn,
   IsOptional,
   IsString,
+  Matches,
   ValidateIf,
   IsUrl,
 } from 'class-validator';
@@ -143,4 +145,27 @@ export class FacebookDto {
       'How a video (non-story) post is published: "auto" (the default) publishes an mp4 of 3 to 90 seconds as a Reel through the Reels API and anything longer, or whose length cannot be read, as a Page video; "videos" always publishes a Page video',
   })
   reels_mode?: 'auto' | 'videos';
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.captions)
+  @IsString()
+  @Matches(/-->/, {
+    message: 'Captions must be the text of an SRT file, with timings',
+  })
+  @JSONSchema({
+    description:
+      "Subtitles of a video (non-story) post: the plain UTF-8 text of an SRT file of up to 200 KB. Uploaded once the video is published, after removing Facebook's automatic captions of the same language, unless that language already has a file. A failure to add them does not fail the post",
+  })
+  captions?: string;
+
+  @ValidateIf((p) => !!p.captions)
+  @IsDefined()
+  @Matches(/^[a-z]{2,3}_[A-Z]{2}$/, {
+    message: 'Use a Facebook locale such as tr_TR',
+  })
+  @JSONSchema({
+    description:
+      'Facebook locale of the captions (for example "tr_TR"). Required with captions',
+  })
+  captions_language?: string;
 }

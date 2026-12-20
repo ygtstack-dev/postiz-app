@@ -64,6 +64,8 @@ const AI_VIDEO_WAIT = 7 * 60 * 1000;
 // The Reels Publishing API only takes videos of 3 to 90 seconds
 const REEL_MIN_SECONDS = 3;
 const REEL_MAX_SECONDS = 90;
+// The largest SRT file the video captions edge takes
+const CAPTIONS_MAX_BYTES = 200 * 1024;
 
 @Rules(
   [
@@ -730,6 +732,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       finished?: boolean;
       thumbnail?: string;
       published?: boolean;
+      captions?: string;
+      captionsLanguage?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -794,6 +798,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       finished?: boolean;
       thumbnail?: string;
       published?: boolean;
+      captions?: string;
+      captionsLanguage?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -809,6 +815,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         pendingData.thumbnail,
         accessToken
       );
+      await this.setVideoCaptions(
+        pendingData.videoId,
+        pendingData,
+        accessToken
+      );
 
       return {
         status: 'completed',
@@ -821,6 +832,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await this.setVideoCover(
         pendingData.videoId,
         pendingData.thumbnail,
+        accessToken
+      );
+      await this.setVideoCaptions(
+        pendingData.videoId,
+        pendingData,
         accessToken
       );
 
@@ -1132,6 +1148,114 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  private captionsOf(settings?: FacebookDto) {
+    return settings?.captions && settings?.captions_language
+      ? {
+          captions: settings.captions,
+          captionsLanguage: settings.captions_language,
+        }
+      : {};
+  }
+
+  async uploadCaptions(
+    accessToken: string,
+    videoId: string,
+    captions: { srt: string; language: string; name?: string },
+    integration?: Integration
+  ): Promise<'uploaded' | 'exists'> {
+    if (Buffer.byteLength(captions.srt, 'utf8') > CAPTIONS_MAX_BYTES) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Facebook takes caption files of up to 200 KB'
+      );
+    }
+
+    const url = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/captions?access_token=${accessToken}`;
+
+    let existing: { locale?: string; is_auto_generated?: boolean }[] = [];
+    try {
+      ({ data: existing = [] } = await (
+        await this.fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/captions?fields=locale,is_auto_generated&access_token=${accessToken}`,
+          {
+            signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
+          },
+          'read captions'
+        )
+      ).json());
+    } catch (err) {
+      // the upload below answers for itself when the list cannot be read
+    }
+
+    const sameLocale = existing.filter(
+      (caption) => caption.locale === captions.language
+    );
+    if (sameLocale.some((caption) => !caption.is_auto_generated)) {
+      return 'exists';
+    }
+
+    // Facebook refuses a file in a locale its automatic captions already use
+    if (sameLocale.length) {
+      const remove = new FormData();
+      remove.append('locales_to_delete', JSON.stringify([captions.language]));
+      await this.fetch(
+        url,
+        {
+          method: 'POST',
+          body: remove,
+          signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
+        },
+        'remove automatic captions'
+      );
+    }
+
+    const form = new FormData();
+    form.append(
+      'captions_file',
+      new Blob([captions.srt], { type: 'application/x-subrip' }),
+      `captions.${captions.language}.srt`
+    );
+    form.append('default_locale', captions.language);
+    await this.fetch(
+      url,
+      {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
+      },
+      'upload captions'
+    );
+
+    return 'uploaded';
+  }
+
+  // The video is live at this point: captions Facebook refuses never fail it
+  private async setVideoCaptions(
+    videoId: string,
+    pendingData: { captions?: string; captionsLanguage?: string },
+    accessToken: string
+  ) {
+    if (!pendingData.captions || !pendingData.captionsLanguage) {
+      return;
+    }
+
+    try {
+      await this.uploadCaptions(accessToken, videoId, {
+        srt: pendingData.captions,
+        language: pendingData.captionsLanguage,
+      });
+    } catch (err) {
+      console.warn('Facebook did not add the captions to the video', {
+        videoId,
+        language: pendingData.captionsLanguage,
+        facebook: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+    }
+  }
+
   // A graph read right after a Reel upload or publish can answer that the
   // video does not exist yet (code 100, subcode 33): it shows up moments later.
   private isReelNotReadableYet(err: unknown) {
@@ -1152,6 +1276,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       videoId?: string;
       finished?: boolean;
       thumbnail?: string;
+      captions?: string;
     }
   ): Promise<PendingCheckResponse> {
     let status: any;
@@ -1186,10 +1311,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    // setting the cover is idempotent, so it may run again on a retry
+    // setting the cover is idempotent and a second captions upload finds the
+    // first one, so they may run again on a retry
     if (
       status?.publishing_phase?.status === 'complete' &&
-      pendingData.thumbnail
+      (pendingData.thumbnail || pendingData.captions)
     ) {
       return {
         status: 'ready',
@@ -1303,6 +1429,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           ...(post.media![0].thumbnail
             ? { thumbnail: post.media![0].thumbnail }
             : {}),
+          ...this.captionsOf(post.settings),
         },
       },
     ];
@@ -1367,6 +1494,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               ...(firstPost.media![0].thumbnail
                 ? { thumbnail: firstPost.media![0].thumbnail }
                 : {}),
+              ...this.captionsOf(firstPost.settings),
             },
           },
         ];
@@ -1375,6 +1503,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await this.setVideoCover(
         videoId,
         firstPost.media![0].thumbnail,
+        accessToken
+      );
+      await this.setVideoCaptions(
+        videoId,
+        this.captionsOf(firstPost.settings),
         accessToken
       );
     } else {
