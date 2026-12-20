@@ -82,6 +82,22 @@ export class InstagramDto {
   audio?: InstagramAudio;
 
   @IsOptional()
+  @IsString()
+  @JSONSchema({
+    description:
+      'Name of the original audio of a Reel (single video, not a story). Instagram lets it be named only once, and it is not sent when a library audio is attached',
+  })
+  audio_name?: string;
+
+  @IsOptional()
+  @IsString()
+  @JSONSchema({
+    description:
+      'Id of the Facebook Page of a place, tagged as the location of a single image or Reel (not stories or carousels)',
+  })
+  location_id?: string;
+
+  @IsOptional()
   @IsBoolean()
   @JSONSchema({
     description:

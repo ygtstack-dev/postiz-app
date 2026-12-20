@@ -977,6 +977,26 @@ export class InstagramProvider
               }`
             : ``;
 
+        // audio_name only renames the original audio of a Reel
+        const audioName =
+          firstPost?.settings?.audio_name &&
+          !audioConfiguration &&
+          !isStory &&
+          firstPost?.media?.length === 1 &&
+          hasExtension(m.path, 'mp4')
+            ? `&audio_name=${encodeURIComponent(firstPost.settings.audio_name)}`
+            : ``;
+
+        // location_id is not supported on stories and carousel items
+        const location =
+          firstPost?.settings?.location_id &&
+          !isStory &&
+          firstPost?.media?.length === 1
+            ? `&location_id=${encodeURIComponent(
+                firstPost.settings.location_id
+              )}`
+            : ``;
+
         // Instagram fails container creation with 2207032 now and then and asks
         // to create it again; nothing is published yet, so a new one is safe
         // (not a 'retry' in handleErrors: that would also resend media_publish)
@@ -985,7 +1005,7 @@ export class InstagramProvider
           try {
             ({ id: photoId } = await (
               await this.fetch(
-                `https://${type}/${META_GRAPH_API_VERSION}/${id}/media?${mediaType}${altText}${isCarousel}${itemCollaborators}${itemAiGenerated}${itemPaidPartnership}${trialParams}${audioConfiguration}${shareToFeed}&access_token=${accessToken}${caption}`,
+                `https://${type}/${META_GRAPH_API_VERSION}/${id}/media?${mediaType}${altText}${isCarousel}${itemCollaborators}${itemAiGenerated}${itemPaidPartnership}${trialParams}${audioConfiguration}${shareToFeed}${audioName}${location}&access_token=${accessToken}${caption}`,
                 {
                   method: 'POST',
                 }

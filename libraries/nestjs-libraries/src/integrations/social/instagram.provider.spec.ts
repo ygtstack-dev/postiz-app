@@ -93,4 +93,59 @@ describe('InstagramProvider', () => {
       expect(containers[0].has('share_to_feed')).toBe(false);
     });
   });
+
+  describe('audio_name', () => {
+    it('names the original audio of a Reel', async () => {
+      await createContainers({ audio_name: 'Kâğıt Gelin · Bölüm 3' }, reel);
+
+      expect(containers[0].get('audio_name')).toBe('Kâğıt Gelin · Bölüm 3');
+    });
+
+    it('is not sent for a story, an image post or carousel items', async () => {
+      await createContainers({ post_type: 'story', audio_name: 'Ses' }, reel);
+      await createContainers({ audio_name: 'Ses' }, [
+        { type: 'image', path: 'https://cdn.test/cover.jpg' },
+      ]);
+      await createContainers({ audio_name: 'Ses' }, [
+        ...reel,
+        { type: 'image', path: 'https://cdn.test/cover.jpg' },
+      ]);
+
+      expect(containers.every((c) => !c.has('audio_name'))).toBe(true);
+    });
+
+    it('is not sent when a library audio is attached', async () => {
+      await createContainers(
+        { audio_name: 'Ses', audio: { id: 'audio-1' } },
+        reel
+      );
+
+      expect(containers[0].has('audio_configuration')).toBe(true);
+      expect(containers[0].has('audio_name')).toBe(false);
+    });
+  });
+
+  describe('location_id', () => {
+    it('tags the location of a Reel and of an image post', async () => {
+      await createContainers({ location_id: '110' }, reel);
+      await createContainers({ location_id: '110' }, [
+        { type: 'image', path: 'https://cdn.test/cover.jpg' },
+      ]);
+
+      expect(containers.map((c) => c.get('location_id'))).toEqual([
+        '110',
+        '110',
+      ]);
+    });
+
+    it('is not sent for a story or carousel items', async () => {
+      await createContainers({ post_type: 'story', location_id: '110' }, reel);
+      await createContainers({ location_id: '110' }, [
+        ...reel,
+        { type: 'image', path: 'https://cdn.test/cover.jpg' },
+      ]);
+
+      expect(containers.every((c) => !c.has('location_id'))).toBe(true);
+    });
+  });
 });

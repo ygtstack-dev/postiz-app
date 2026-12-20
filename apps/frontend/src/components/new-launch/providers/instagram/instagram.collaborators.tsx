@@ -7,6 +7,7 @@ import {
 import { FC } from 'react';
 import { Select } from '@gitroom/react/form/select';
 import { Checkbox } from '@gitroom/react/form/checkbox';
+import { Input } from '@gitroom/react/form/input';
 import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
 import { InstagramDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/instagram.dto';
 import { InstagramCollaboratorsTags } from '@gitroom/frontend/components/new-launch/providers/instagram/instagram.tags';
@@ -85,7 +86,20 @@ const InstagramCollaborators: FC<{
       )}
 
       {postCurrentType === 'post' && (
-        <div className="mt-[18px] flex flex-col gap-[18px]">
+        <div className="mt-[18px] flex flex-col">
+          <Input
+            label="Original audio name (Reels only - can be set once)"
+            {...register('audio_name')}
+          />
+          <Input
+            label="Location (Facebook Page id of the place)"
+            {...register('location_id')}
+          />
+        </div>
+      )}
+
+      {postCurrentType === 'post' && (
+        <div className="flex flex-col gap-[18px]">
           <Checkbox
             {...register('share_to_feed', {
               value: true,
