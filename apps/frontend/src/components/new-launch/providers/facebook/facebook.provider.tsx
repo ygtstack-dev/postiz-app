@@ -19,30 +19,31 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useEffect } from 'react';
 import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 
-const postType = [
-  {
-    value: 'post',
-    label: 'Post',
-  },
-  {
-    value: 'story',
-    label: 'Story',
-  },
-];
-
-const reelsMode = [
-  {
-    value: 'auto',
-    label: 'Auto (Reel up to 90 seconds, Page video when longer)',
-  },
-  {
-    value: 'videos',
-    label: 'Page video',
-  },
-];
-
 export const FacebookSettings = () => {
   const t = useT();
+  const postType = [
+    {
+      value: 'post',
+      label: t('post', 'Post'),
+    },
+    {
+      value: 'story',
+      label: t('story', 'Story'),
+    },
+  ];
+  const reelsMode = [
+    {
+      value: 'auto',
+      label: t(
+        'facebook_reels_mode_auto',
+        'Auto (Reel up to 90 seconds, Page video when longer)'
+      ),
+    },
+    {
+      value: 'videos',
+      label: t('facebook_reels_mode_videos', 'Page video'),
+    },
+  ];
   const { register, watch, setValue } = useSettings();
   const { value } = useIntegration();
   const postCurrentType = watch('post_type');
@@ -65,7 +66,7 @@ export const FacebookSettings = () => {
     <>
       <div className="pt-[20px]">
         <Select
-          label="Post Type"
+          label={t('label_post_type', 'Post Type')}
           {...register('post_type', {
             value: 'post',
           })}
@@ -84,15 +85,24 @@ export const FacebookSettings = () => {
       {postCurrentType !== 'story' && (
         <>
           <Input
-            label={'Embedded URL (only for text Post)'}
+            label={t(
+              'facebook_embedded_url',
+              'Embedded URL (only for text Post)'
+            )}
             {...register('url')}
           />
           <Input
-            label={'Video Title (only for video Post)'}
+            label={t(
+              'facebook_video_title',
+              'Video Title (only for video Post)'
+            )}
             {...register('title')}
           />
           <Select
-            label="Video Format (only for video Post)"
+            label={t(
+              'facebook_video_format',
+              'Video Format (only for video Post)'
+            )}
             hideErrors
             {...register('reels_mode', {
               value: 'auto',
@@ -118,7 +128,10 @@ export const FacebookSettings = () => {
       {presetAvailable && (
         <>
           <Select
-            label="Background (applies to text-only posts shorter than 130 characters)"
+            label={t(
+              'facebook_background',
+              'Background (applies to text-only posts shorter than 130 characters)'
+            )}
             hideErrors
             {...register('text_format_preset_id')}
             style={
@@ -140,7 +153,7 @@ export const FacebookSettings = () => {
                     bg ? { background: bg.background, color: bg.text } : undefined
                   }
                 >
-                  {item.name}
+                  {t(`facebook_background_${item.id}`, item.name)}
                 </option>
               );
             })}

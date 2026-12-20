@@ -43,7 +43,7 @@ export const YoutubePlaylist: FC<{
   return (
     <Select
       name={name}
-      label="Playlist"
+      label={t('youtube_playlist', 'Playlist')}
       onChange={onChangeInner}
       value={current}
     >

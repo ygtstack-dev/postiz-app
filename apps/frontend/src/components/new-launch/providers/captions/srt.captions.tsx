@@ -57,20 +57,20 @@ export const SrtCaptions: FC<{
         )}
       </div>
       <Textarea
-        label="Captions (SRT)"
+        label={t('captions_srt', 'Captions (SRT)')}
         placeholder={'1\n00:00:00,000 --> 00:00:02,000\n...'}
         {...register('captions')}
       />
       {!!captions && (
         <>
           <Input
-            label="Captions language"
+            label={t('captions_language', 'Captions language')}
             placeholder={languagePlaceholder}
             {...register('captions_language')}
           />
           {withName && (
             <Input
-              label="Captions track name (optional)"
+              label={t('captions_track_name', 'Captions track name (optional)')}
               {...register('captions_name')}
             />
           )}

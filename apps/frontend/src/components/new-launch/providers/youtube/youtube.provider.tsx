@@ -21,33 +21,32 @@ import { useIntegration } from '@gitroom/frontend/components/launches/helpers/us
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { YoutubePlaylist } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.playlist';
 import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
-const type = [
-  {
-    label: 'Public',
-    value: 'public',
-  },
-  {
-    label: 'Private',
-    value: 'private',
-  },
-  {
-    label: 'Unlisted',
-    value: 'unlisted',
-  },
-];
-
-const madeForKids = [
-  {
-    label: 'No',
-    value: 'no',
-  },
-  {
-    label: 'Yes',
-    value: 'yes',
-  },
-];
 const YoutubeSettings: FC = () => {
   const t = useT();
+  const type = [
+    {
+      label: t('youtube_privacy_public', 'Public'),
+      value: 'public',
+    },
+    {
+      label: t('youtube_privacy_private', 'Private'),
+      value: 'private',
+    },
+    {
+      label: t('youtube_privacy_unlisted', 'Unlisted'),
+      value: 'unlisted',
+    },
+  ];
+  const madeForKids = [
+    {
+      label: t('no', 'No'),
+      value: 'no',
+    },
+    {
+      label: t('yes', 'Yes'),
+      value: 'yes',
+    },
+  ];
   const { register, control, setValue } = useSettings();
   const { value } = useIntegration();
   // the thumbnail is set from the media settings now, older posts may still
@@ -68,7 +67,11 @@ const YoutubeSettings: FC = () => {
   }, [value]);
   return (
     <div className="flex flex-col">
-      <Input label="Title" {...register('title')} maxLength={100} />
+      <Input
+        label={t('label_title', 'Title')}
+        {...register('title')}
+        maxLength={100}
+      />
       <div className="flex flex-col gap-[6px] mb-[18px]">
         <div className="text-[14px]">
           {t('label_description', 'Description')}
@@ -89,7 +92,7 @@ const YoutubeSettings: FC = () => {
         </div>
       </div>
       <Select
-        label="Privacy Status"
+        label={t('label_privacy_status', 'Privacy Status')}
         {...register('type', {
           value: 'public',
         })}
@@ -101,7 +104,7 @@ const YoutubeSettings: FC = () => {
         ))}
       </Select>
       <Select
-        label="Made for kids"
+        label={t('youtube_made_for_kids', 'Made for kids')}
         {...register('selfDeclaredMadeForKids', {
           value: 'no',
         })}
@@ -112,29 +115,35 @@ const YoutubeSettings: FC = () => {
           </option>
         ))}
       </Select>
-      <MediumTags label="Tags" {...register('tags')} />
-      <Select label="Category" {...register('categoryId')}>
+      <MediumTags label={t('label_tags', 'Tags')} {...register('tags')} />
+      <Select
+        label={t('youtube_category', 'Category')}
+        {...register('categoryId')}
+      >
         <option value="">{t('youtube_category_default', 'Default')}</option>
         {YOUTUBE_CATEGORIES.map((category) => (
           <option key={category.value} value={category.value}>
-            {category.label}
+            {t(`youtube_category_${category.value}`, category.label)}
           </option>
         ))}
       </Select>
       <Input
-        label="Title and description language"
+        label={t('youtube_default_language', 'Title and description language')}
         placeholder="tr"
         {...register('defaultLanguage')}
       />
       <Input
-        label="Video audio language"
+        label={t('youtube_audio_language', 'Video audio language')}
         placeholder="tr"
         {...register('defaultAudioLanguage')}
       />
       <YoutubePlaylist {...register('playlistId')} />
       {!!playlistId && (
         <Input
-          label="Position in the playlist (empty for the end)"
+          label={t(
+            'youtube_playlist_position',
+            'Position in the playlist (empty for the end)'
+          )}
           type="number"
           min={0}
           {...register('playlistPosition', {
