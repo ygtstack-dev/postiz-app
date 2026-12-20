@@ -587,6 +587,23 @@ describe('FacebookProvider video posts', () => {
       expect(result.status).toBe('success');
     });
 
+    it('sends the SRT as one of the file types Facebook takes', async () => {
+      const calls = mockMeta(undefined);
+
+      await new FacebookProvider().uploadCaptions(
+        'token',
+        'video-3',
+        { srt: SRT, language: 'tr_TR' },
+        { internalId: 'page-1' } as any
+      );
+
+      const file = (uploads(calls)[0].body as FormData).get(
+        'captions_file'
+      ) as File;
+      expect(file.type).toBe('text/plain');
+      expect(file.name).toBe('captions.tr_TR.srt');
+    });
+
     it('uploads the SRT to a Page video', async () => {
       const calls = mockMeta(mp4(95));
 

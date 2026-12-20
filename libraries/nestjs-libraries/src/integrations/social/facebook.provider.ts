@@ -1237,7 +1237,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       const form = new FormData();
       form.append(
         'captions_file',
-        new Blob([captions.srt], { type: 'application/x-subrip' }),
+        // Facebook takes only application/octet-stream or text/plain (#100)
+        new Blob([captions.srt], { type: 'text/plain' }),
         `captions.${captions.language}.srt`
       );
       form.append('default_locale', captions.language);
