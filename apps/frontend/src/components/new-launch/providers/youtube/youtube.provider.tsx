@@ -20,6 +20,7 @@ import { YoutubePreview } from '@gitroom/frontend/components/new-launch/provider
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { YoutubePlaylist } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.playlist';
+import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 const type = [
   {
     label: 'Public',
@@ -142,6 +143,7 @@ const YoutubeSettings: FC = () => {
           })}
         />
       )}
+      <SrtCaptions languagePlaceholder="tr" withName />
       <div className="flex flex-col gap-[18px]">
         <Checkbox
           label={t('youtube_notify_subscribers', 'Notify subscribers')}

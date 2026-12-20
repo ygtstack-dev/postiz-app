@@ -1,0 +1,81 @@
+'use client';
+
+import { ChangeEvent, FC, useCallback } from 'react';
+import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
+import { useT } from '@gitroom/react/translation/get.transation.service.client';
+import { Textarea } from '@gitroom/react/form/textarea';
+import { Input } from '@gitroom/react/form/input';
+
+export const SrtCaptions: FC<{
+  languagePlaceholder: string;
+  withName?: boolean;
+}> = ({ languagePlaceholder, withName }) => {
+  const t = useT();
+  const { register, setValue, watch } = useSettings();
+  const captions = watch('captions');
+
+  const loadFile = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) {
+        return;
+      }
+
+      setValue('captions', await file.text(), {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    },
+    [setValue]
+  );
+
+  return (
+    <div className="flex flex-col mt-[18px]">
+      <div className="flex gap-[10px] mb-[8px]">
+        <label className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100">
+          {t('captions_load_srt', 'Load an .srt file')}
+          <input
+            type="file"
+            accept=".srt"
+            className="hidden"
+            onChange={loadFile}
+          />
+        </label>
+        {!!captions && (
+          <div
+            onClick={() =>
+              setValue('captions', '', {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }
+            className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100"
+          >
+            {t('remove', 'Remove')}
+          </div>
+        )}
+      </div>
+      <Textarea
+        label="Captions (SRT)"
+        placeholder={'1\n00:00:00,000 --> 00:00:02,000\n...'}
+        {...register('captions')}
+      />
+      {!!captions && (
+        <>
+          <Input
+            label="Captions language"
+            placeholder={languagePlaceholder}
+            {...register('captions_language')}
+          />
+          {withName && (
+            <Input
+              label="Captions track name (optional)"
+              {...register('captions_name')}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+};

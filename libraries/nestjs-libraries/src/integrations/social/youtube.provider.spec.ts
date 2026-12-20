@@ -3,6 +3,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 
 jest.mock('@gitroom/helpers/utils/timer', () => ({
   timer: () => Promise.resolve(),
@@ -17,6 +19,8 @@ const mockGoogle = (
     probe?: () => Response;
     playlistItems?: () => Response;
     playlistInsert?: () => Response;
+    captionsList?: () => Response;
+    captionsInsert?: () => Response;
   } = {}
 ) => {
   const calls: Call[] = [];
@@ -62,6 +66,24 @@ const mockGoogle = (
       return overrides.playlistInsert
         ? overrides.playlistInsert()
         : new Response(JSON.stringify({ id: 'item-1' }), { status: 200 });
+    }
+
+    if (
+      url.startsWith('https://www.googleapis.com/youtube/v3/captions') &&
+      method === 'GET'
+    ) {
+      return overrides.captionsList
+        ? overrides.captionsList()
+        : new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }
+
+    if (
+      url.startsWith('https://www.googleapis.com/upload/youtube/v3/captions') &&
+      method === 'POST'
+    ) {
+      return overrides.captionsInsert
+        ? overrides.captionsInsert()
+        : new Response(JSON.stringify({ id: 'caption-1' }), { status: 200 });
     }
 
     throw new Error(`Unexpected request ${method} ${url}`);
@@ -291,6 +313,202 @@ describe('YoutubeProvider', () => {
       expect(
         calls.filter((c) => c.url.includes('/youtube/v3/playlistItems'))
       ).toHaveLength(0);
+    });
+  });
+
+  describe('captions', () => {
+    const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba dünya\n';
+
+    const inserts = (calls: Call[]) =>
+      calls.filter(
+        (c) =>
+          c.url.startsWith(
+            'https://www.googleapis.com/upload/youtube/v3/captions'
+          ) && c.method === 'POST'
+      );
+
+    const metadata = (call: Call) =>
+      JSON.parse(String(call.body).match(/\r\n\r\n(\{[\s\S]*?\})\r\n--/)![1]);
+
+    it('uploads the SRT as a published track once the video is uploaded', async () => {
+      const calls = mockGoogle();
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr',
+        captions_name: 'Türkçe',
+      });
+
+      expect(result.status).toBe('success');
+      const [insert] = inserts(calls);
+      expect(new URL(insert.url).searchParams.get('uploadType')).toBe(
+        'multipart'
+      );
+      expect(new URL(insert.url).searchParams.get('part')).toBe('snippet');
+      expect(insert.headers['Content-Type']).toMatch(
+        /^multipart\/related; boundary=/
+      );
+      expect(metadata(insert)).toEqual({
+        snippet: {
+          videoId: 'video-1',
+          language: 'tr',
+          name: 'Türkçe',
+          isDraft: false,
+        },
+      });
+      expect(String(insert.body)).toContain(SRT);
+    });
+
+    it('sends an empty track name when none is set', async () => {
+      const calls = mockGoogle();
+
+      await publish({ captions: SRT, captions_language: 'tr' });
+
+      expect(metadata(inserts(calls)[0]).snippet.name).toBe('');
+    });
+
+    it('does not add a second track in a language that already has one', async () => {
+      const calls = mockGoogle({
+        captionsList: () =>
+          new Response(
+            JSON.stringify({
+              items: [{ snippet: { language: 'tr', trackKind: 'standard' } }],
+            }),
+            { status: 200 }
+          ),
+      });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr',
+      });
+
+      expect(inserts(calls)).toHaveLength(0);
+      expect(result.status).toBe('success');
+    });
+
+    it('adds the track next to an automatic one of the same language', async () => {
+      const calls = mockGoogle({
+        captionsList: () =>
+          new Response(
+            JSON.stringify({
+              items: [{ snippet: { language: 'tr', trackKind: 'asr' } }],
+            }),
+            { status: 200 }
+          ),
+      });
+
+      await publish({ captions: SRT, captions_language: 'tr' });
+
+      expect(inserts(calls)).toHaveLength(1);
+    });
+
+    it('keeps the post successful when the track is refused', async () => {
+      const calls = mockGoogle({
+        captionsInsert: () =>
+          new Response(
+            JSON.stringify({
+              error: { code: 403, message: 'forbidden' },
+            }),
+            { status: 403 }
+          ),
+      });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr',
+      });
+
+      expect(inserts(calls)).toHaveLength(1);
+      expect(result).toMatchObject({
+        status: 'success',
+        releaseURL: 'https://www.youtube.com/watch?v=video-1',
+      });
+      expect(console.warn).toHaveBeenCalledWith(
+        'YouTube did not add the captions to the video',
+        expect.objectContaining({ videoId: 'video-1' })
+      );
+    });
+
+    it('uploads the track when the status check finds the upload completed', async () => {
+      const calls = mockGoogle({
+        probe: () =>
+          new Response(JSON.stringify({ id: 'video-1' }), { status: 200 }),
+      });
+      const provider = new YoutubeProvider();
+
+      const check = await provider.checkPostStatus(
+        'token',
+        {
+          uploadUri: UPLOAD_URL,
+          videoSize: 1024,
+          path: videoPath,
+          uploadedBytes: 1024,
+          thumbnail: '',
+          captions: SRT,
+          captionsLanguage: 'tr',
+        },
+        {} as any
+      );
+      expect(check.status).toBe('ready');
+      expect(inserts(calls)).toHaveLength(0);
+
+      const result = await provider.finalizePost(
+        'token',
+        (check as any).pendingData,
+        {} as any
+      );
+      expect(result.status).toBe('completed');
+      expect(inserts(calls)).toHaveLength(1);
+    });
+
+    it('does not touch captions without an SRT', async () => {
+      const calls = mockGoogle();
+
+      await publish({ captions_language: 'tr' });
+
+      expect(
+        calls.filter((c) => c.url.includes('/youtube/v3/captions'))
+      ).toHaveLength(0);
+    });
+
+    it('uploads a track to a video published outside of Postiz', async () => {
+      const calls = mockGoogle();
+
+      const result = await new YoutubeProvider().uploadCaptions(
+        'token',
+        'video-7',
+        { srt: SRT, language: 'tr' },
+        {} as any
+      );
+
+      expect(result).toBe('uploaded');
+      expect(metadata(inserts(calls)[0]).snippet.videoId).toBe('video-7');
+    });
+
+    it('requires a language for the captions', () => {
+      const errors = validateSync(
+        plainToInstance(YoutubeSettingsDto, {
+          title: 'Episode',
+          type: 'public',
+          captions: SRT,
+        })
+      );
+
+      expect(errors.map((e) => e.property)).toContain('captions_language');
+    });
+
+    it('refuses captions without SRT timings', () => {
+      const errors = validateSync(
+        plainToInstance(YoutubeSettingsDto, {
+          title: 'Episode',
+          type: 'public',
+          captions: 'Merhaba dünya',
+          captions_language: 'tr',
+        })
+      );
+
+      expect(errors.map((e) => e.property)).toContain('captions');
     });
   });
 });

@@ -185,4 +185,34 @@ export class YoutubeSettingsDto {
       'Zero-based position of the video in the playlist. Added at the end when empty',
   })
   playlistPosition?: number;
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.captions)
+  @IsString()
+  @Matches(/-->/, {
+    message: 'Captions must be the text of an SRT file, with timings',
+  })
+  @JSONSchema({
+    description:
+      'Subtitles of the video: the plain UTF-8 text of an SRT file. Added as a published caption track once the video is uploaded (450 quota units), unless the language already has one. A failure to add it does not fail the post',
+  })
+  captions?: string;
+
+  @ValidateIf((p) => !!p.captions)
+  @IsDefined()
+  @Matches(YOUTUBE_LANGUAGE)
+  @JSONSchema({
+    description:
+      'Language of the captions, as a BCP-47 code (for example "tr"). Required with captions',
+  })
+  captions_language?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(150)
+  @JSONSchema({
+    description:
+      'Name of the caption track shown to viewers next to its language. Empty by default',
+  })
+  captions_name?: string;
 }

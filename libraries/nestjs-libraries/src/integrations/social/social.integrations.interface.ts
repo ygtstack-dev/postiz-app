@@ -55,6 +55,12 @@ export interface IAuthenticator {
     releaseId: string,
     integration: Integration
   ): Promise<string | undefined>; // URL of a post the user connected by hand
+  uploadCaptions?(
+    accessToken: string,
+    videoId: string,
+    captions: { srt: string; language: string; name?: string },
+    integration: Integration
+  ): Promise<'uploaded' | 'exists'>; // Adds an SRT caption track to a published video, 'exists' when its language already has one; throws when the platform refuses it
   changeNickname?(
     id: string,
     accessToken: string,

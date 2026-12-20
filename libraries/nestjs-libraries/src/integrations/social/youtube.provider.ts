@@ -754,6 +754,105 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  async uploadCaptions(
+    accessToken: string,
+    videoId: string,
+    captions: { srt: string; language: string; name?: string },
+    integration: Integration
+  ): Promise<'uploaded' | 'exists'> {
+    const { items } = await (
+      await this.fetch(
+        `https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId=${encodeURIComponent(
+          videoId
+        )}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      )
+    ).json();
+
+    // an automatic (ASR) track does not count, a manual one is never doubled
+    if (
+      (items || []).some(
+        (item: any) =>
+          String(item.snippet?.language).toLowerCase() ===
+            captions.language.toLowerCase() &&
+          String(item.snippet?.trackKind).toLowerCase() !== 'asr'
+      )
+    ) {
+      return 'exists';
+    }
+
+    const boundary = `postiz-${makeSecureId(24)}`;
+    await this.fetch(
+      'https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: [
+          `--${boundary}`,
+          'Content-Type: application/json; charset=UTF-8',
+          '',
+          JSON.stringify({
+            snippet: {
+              videoId,
+              language: captions.language,
+              name: captions.name || '',
+              isDraft: false,
+            },
+          }),
+          `--${boundary}`,
+          'Content-Type: application/octet-stream',
+          '',
+          captions.srt,
+          `--${boundary}--`,
+        ].join('\r\n'),
+      }
+    );
+
+    return 'uploaded';
+  }
+
+  // The video is live at this point, so captions that are refused never fail
+  // the post. A retried finalizePost finds its own track and adds no second one.
+  private async youtubeAddCaptions(
+    accessToken: string,
+    videoId: string,
+    pendingData: {
+      captions?: string;
+      captionsLanguage?: string;
+      captionsName?: string;
+    },
+    integration: Integration
+  ) {
+    if (!pendingData.captions || !pendingData.captionsLanguage) {
+      return;
+    }
+
+    try {
+      await this.uploadCaptions(
+        accessToken,
+        videoId,
+        {
+          srt: pendingData.captions,
+          language: pendingData.captionsLanguage,
+          name: pendingData.captionsName,
+        },
+        integration
+      );
+    } catch (err) {
+      console.warn('YouTube did not add the captions to the video', {
+        videoId,
+        language: pendingData.captionsLanguage,
+        youtube: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+    }
+  }
+
   async postPending(
     id: string,
     accessToken: string,
@@ -852,6 +951,15 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
                   : {}),
               }
             : {}),
+          ...(settings?.captions
+            ? {
+                captions: settings.captions,
+                captionsLanguage: settings.captions_language,
+                ...(settings.captions_name
+                  ? { captionsName: settings.captions_name }
+                  : {}),
+              }
+            : {}),
         },
       },
     ];
@@ -870,6 +978,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       processingSince?: number;
       playlistId?: string;
       playlistPosition?: number;
+      captions?: string;
+      captionsLanguage?: string;
+      captionsName?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -903,8 +1014,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         });
       }
 
-      // adding it to the playlist is left to finalizePost
-      if (pendingData.playlistId) {
+      // the playlist and the captions are left to finalizePost
+      if (pendingData.playlistId || pendingData.captions) {
         return {
           status: 'ready',
           pendingData: { ...pendingData, videoId: probe.videoId },
@@ -938,6 +1049,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       processingSince?: number;
       playlistId?: string;
       playlistPosition?: number;
+      captions?: string;
+      captionsLanguage?: string;
+      captionsName?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -1062,6 +1176,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
 
     await this.youtubeAddToPlaylist(accessToken, videoId, pendingData);
+    await this.youtubeAddCaptions(
+      accessToken,
+      videoId,
+      pendingData,
+      integration
+    );
 
     if (pendingData.thumbnail) {
       const { client, youtube } = clientAndYoutube();
