@@ -1399,5 +1399,9 @@
   "media_cleanup_never_ran": "Henüz çalışmadı",
   "media_cleanup_total": "Toplam açılan yer: {{size}}",
   "media_cleanup_save_failed": "Medya temizliği kaydedilemedi",
-  "media_cleanup_days_invalid": "1 ile 365 arasında bir gün sayısı girin"
+  "media_cleanup_days_invalid": "1 ile 365 arasında bir gün sayısı girin",
+  "analytics_channel_videos": "Kanaldaki videolar",
+  "analytics_channel_videos_error": "Videolar yüklenemedi. Birkaç dakika sonra yeniden deneyin.",
+  "analytics_channel_videos_empty": "Bu dönemde kanalda yayımlanmış video yok.",
+  "analytics_channel_videos_open": "Aç"
 }

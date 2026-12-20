@@ -14,6 +14,7 @@ import {
 import { AnalyticsChart } from '@gitroom/frontend/components/platform-analytics/analytics.chart';
 import { BreakdownPanels } from '@gitroom/frontend/components/platform-analytics/analytics.breakdowns';
 import { TopPosts } from '@gitroom/frontend/components/platform-analytics/analytics.top.posts';
+import { ChannelVideos } from '@gitroom/frontend/components/platform-analytics/analytics.channel.videos';
 
 // Headline numbers on top (fewer on phones), the rest in the "More metrics" list
 const MAX_TILES = 5;
@@ -255,6 +256,11 @@ export const RenderAnalytics: FC<{
       )}
 
       <TopPosts integrationId={integration.id} date={date} />
+
+      {(integration as Integration & { channelVideos?: boolean })
+        .channelVideos && (
+        <ChannelVideos integrationId={integration.id} date={date} />
+      )}
     </div>
   );
 };

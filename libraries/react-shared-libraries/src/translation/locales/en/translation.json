@@ -1401,5 +1401,9 @@
   "media_cleanup_never_ran": "It has not run yet",
   "media_cleanup_total": "Freed in total: {{size}}",
   "media_cleanup_save_failed": "Could not save the media cleanup",
-  "media_cleanup_days_invalid": "Enter a number of days between 1 and 365"
+  "media_cleanup_days_invalid": "Enter a number of days between 1 and 365",
+  "analytics_channel_videos": "Videos on the channel",
+  "analytics_channel_videos_error": "The videos couldn't be loaded. Try again in a few minutes.",
+  "analytics_channel_videos_empty": "No videos were published on the channel in this period.",
+  "analytics_channel_videos_open": "Open"
 }
