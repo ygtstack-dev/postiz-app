@@ -21,6 +21,8 @@ export interface IUploadProvider {
   removeFile(filePath: string): Promise<void>;
   // Whether a public URL points at a file of this storage
   isStoredUrl(url: string): boolean;
+  // Bytes of a stored file, for storage that does not record them on upload
+  fileSize?(filePath: string): Promise<number | undefined>;
   // Presigned URLs handed to the media processor, which has no storage
   // credentials; only cloud storage can mint them
   signDownloadUrl?(fileName: string): Promise<string>;

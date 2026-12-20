@@ -1,5 +1,6 @@
 import { IUploadProvider, UploadedStream } from './upload.interface';
 import { createWriteStream, mkdirSync, unlink, writeFileSync } from 'fs';
+import { stat } from 'fs/promises';
 import { resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -149,16 +150,7 @@ export class LocalStorage implements IUploadProvider {
   // stored media name or path, so only a file inside the upload directory is
   // ever deleted: resolve() collapses any `..` segments before the comparison
   async removeFile(filePath: string): Promise<void> {
-    const publicPrefix = process.env.FRONTEND_URL + '/uploads';
-    const base = resolve(String(this.uploadDirectory));
-    const localPath = resolve(
-      filePath.startsWith(publicPrefix)
-        ? this.uploadDirectory + filePath.slice(publicPrefix.length)
-        : filePath
-    );
-    if (!localPath.startsWith(base + sep)) {
-      throw new Error('Unsafe file path');
-    }
+    const localPath = this.localPath(filePath);
     // Logic to remove the file from the filesystem goes here
     return new Promise((resolve, reject) => {
       unlink(localPath, (err) => {
@@ -169,5 +161,27 @@ export class LocalStorage implements IUploadProvider {
         }
       });
     });
+  }
+
+  async fileSize(filePath: string): Promise<number | undefined> {
+    try {
+      return (await stat(this.localPath(filePath))).size;
+    } catch (err) {
+      return undefined;
+    }
+  }
+
+  private localPath(filePath: string) {
+    const publicPrefix = process.env.FRONTEND_URL + '/uploads';
+    const base = resolve(String(this.uploadDirectory));
+    const localPath = resolve(
+      filePath.startsWith(publicPrefix)
+        ? this.uploadDirectory + filePath.slice(publicPrefix.length)
+        : filePath
+    );
+    if (!localPath.startsWith(base + sep)) {
+      throw new Error('Unsafe file path');
+    }
+    return localPath;
   }
 }

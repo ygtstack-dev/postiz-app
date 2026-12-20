@@ -39,6 +39,7 @@ model Organization {
   submittedPost       Post[]               @relation("submittedForOrg")
   sets                Sets[]
   signatures          Signatures[]
+  mediaCleanup        MediaCleanup?
   subscription        Subscription?
   tags                Tags[]
   thirdParty          ThirdParty[]
@@ -806,6 +807,23 @@ model Sets {
   organization   Organization @relation(fields: [organizationId], references: [id])
 
   @@index([organizationId])
+}
+
+// Daily deletion of the files of published posts, off until an
+// organization turns it on in its settings
+model MediaCleanup {
+  organizationId  String       @id
+  enabled         Boolean      @default(false)
+  days            Int          @default(3)
+  lastRunAt       DateTime?
+  lastDeleted     Int          @default(0)
+  lastFreedBytes  BigInt       @default(0)
+  totalFreedBytes BigInt       @default(0)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  organization    Organization @relation(fields: [organizationId], references: [id])
+
+  @@index([enabled])
 }
 
 model ThirdParty {

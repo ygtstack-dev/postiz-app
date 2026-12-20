@@ -1,0 +1,455 @@
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
+import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media/media.repository';
+import { MediaCleanupDto } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
+
+const mockStorage = {
+  isStoredUrl: (url: string) => url.startsWith('https://app.example/uploads/'),
+  removeFile: jest.fn(),
+  fileSize: jest.fn(),
+};
+jest.mock('@gitroom/nestjs-libraries/upload/upload.factory', () => ({
+  UploadFactory: {
+    createStorage: () => mockStorage,
+    createProcessor: () => ({}),
+  },
+}));
+jest.mock('@gitroom/nestjs-libraries/upload/custom.upload.validation', () => ({
+  getMaxSize: () => 0,
+  uploadStreamToStorage: jest.fn(),
+}));
+jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: {},
+}));
+jest.mock('@gitroom/nestjs-libraries/openai/openai.service', () => ({
+  OpenaiService: class {},
+}));
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service',
+  () => ({ SubscriptionService: class {} })
+);
+jest.mock('@gitroom/nestjs-libraries/videos/video.manager', () => ({
+  VideoManager: class {},
+}));
+jest.mock(
+  '@gitroom/backend/services/auth/permissions/permission.exception.class',
+  () => ({
+    AuthorizationActions: {},
+    Sections: {},
+    SubscriptionException: class {},
+  }),
+  { virtual: true }
+);
+
+const DAY = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
+
+// the where clauses the repository sends, answered the way Prisma does
+const matches = (record: any, where: any = {}): boolean =>
+  Object.entries(where).every(([field, rule]: [string, any]) => {
+    if (field === 'OR') {
+      return rule.some((part: any) => matches(record, part));
+    }
+    if (rule && typeof rule === 'object' && !(rule instanceof Date)) {
+      if ('contains' in rule) {
+        return String(record[field] ?? '').includes(rule.contains);
+      }
+      if ('none' in rule) {
+        return !(record[field] || []).length;
+      }
+      if ('gt' in rule) {
+        return record[field] > rule.gt;
+      }
+      return matches(record[field] || {}, rule);
+    }
+    return (record[field] ?? null) === rule;
+  });
+
+const table = (rows: any[]) => ({
+  rows,
+  findMany: jest.fn(async ({ where, take, orderBy }: any = {}) => {
+    const found = rows.filter((row) => matches(row, where));
+    const [field] = Object.keys(orderBy || {});
+    if (field) {
+      found.sort((a, b) => (a[field] < b[field] ? -1 : 1));
+    }
+    return take ? found.slice(0, take) : found;
+  }),
+  findUnique: jest.fn(
+    async ({ where }: any) => rows.find((row) => matches(row, where)) || null
+  ),
+  count: jest.fn(
+    async ({ where }: any) => rows.filter((row) => matches(row, where)).length
+  ),
+  update: jest.fn(async ({ where, data }: any) => {
+    const row = rows.find((one) => matches(one, where));
+    if (!row) {
+      throw new Error('Record to update not found');
+    }
+    for (const [field, value] of Object.entries<any>(data)) {
+      row[field] =
+        value && typeof value === 'object' && 'increment' in value
+          ? row[field] + value.increment
+          : value;
+    }
+    return row;
+  }),
+  upsert: jest.fn(async ({ where, create, update }: any) => {
+    const row = rows.find((one) => matches(one, where));
+    if (row) {
+      return Object.assign(row, update);
+    }
+    const created = {
+      enabled: false,
+      days: 3,
+      lastRunAt: null,
+      lastDeleted: 0,
+      lastFreedBytes: BigInt(0),
+      totalFreedBytes: BigInt(0),
+      ...create,
+    };
+    rows.push(created);
+    return created;
+  }),
+});
+
+const media = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  organizationId: 'org-a',
+  path: `https://app.example/uploads/2026/12/01/${id}.mp4`,
+  fileSize: 0,
+  deletedAt: null as Date | null,
+  userPicture: [] as unknown[],
+  agencies: [] as unknown[],
+  oauthApps: [] as unknown[],
+  ...overrides,
+});
+
+const uses = (...items: { id: string; path: string }[]) =>
+  JSON.stringify(items.map(({ id, path }) => ({ id, path })));
+
+let postIds = 0;
+const post = (overrides: Record<string, unknown> = {}) => ({
+  id: `post-${++postIds}`,
+  organizationId: 'org-a',
+  state: 'PUBLISHED',
+  publishDate: daysAgo(5),
+  deletedAt: null as Date | null,
+  intervalInDays: null as number | null,
+  image: '[]',
+  settings: '{}',
+  content: '',
+  ...overrides,
+});
+
+const cleanup = (overrides: Record<string, unknown> = {}) => ({
+  organizationId: 'org-a',
+  enabled: true,
+  days: 3,
+  lastRunAt: null as Date | null,
+  lastDeleted: 0,
+  lastFreedBytes: BigInt(0),
+  totalFreedBytes: BigInt(0),
+  organization: { deletedAt: null as Date | null },
+  ...overrides,
+});
+
+const setup = (data: {
+  media: any[];
+  posts?: any[];
+  sets?: any[];
+  signatures?: any[];
+  cleanups?: any[];
+}) => {
+  const db = {
+    media: table(data.media),
+    post: table(data.posts || []),
+    sets: table(data.sets || []),
+    signatures: table(data.signatures || []),
+    mediaCleanup: table(data.cleanups || [cleanup()]),
+  };
+  const repository = new MediaRepository(
+    { model: { media: db.media } } as any,
+    { model: { post: db.post } } as any,
+    { model: { sets: db.sets } } as any,
+    { model: { signatures: db.signatures } } as any,
+    { model: { mediaCleanup: db.mediaCleanup } } as any
+  );
+  const service = new MediaService(
+    repository,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any
+  );
+  const deleted = () =>
+    db.media.rows.filter((row) => row.deletedAt).map((row) => row.id);
+  return { service, db, deleted };
+};
+
+const removed = () => mockStorage.removeFile.mock.calls.map(([path]) => path);
+
+describe('MediaService published media cleanup', () => {
+  beforeEach(() => {
+    mockStorage.removeFile.mockReset().mockResolvedValue(undefined);
+    mockStorage.fileSize.mockReset().mockResolvedValue(1000);
+  });
+
+  it('deletes the file of a media every post of which was published days ago', async () => {
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({ image: uses(episode) }),
+        post({ image: uses(episode), publishDate: daysAgo(4) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([episode.path]);
+    expect(deleted()).toEqual(['episode']);
+    const [run] = db.mediaCleanup.rows;
+    expect(run.lastRunAt).toBeInstanceOf(Date);
+    expect(run.lastDeleted).toBe(1);
+    expect(run.lastFreedBytes).toBe(BigInt(1000));
+    expect(run.totalFreedBytes).toBe(BigInt(1000));
+  });
+
+  it('keeps a media a post in the queue, in error or in drafts still uses', async () => {
+    const files = ['QUEUE', 'ERROR', 'DRAFT'].map((state) => media(state));
+    const { service, deleted } = setup({
+      media: files,
+      posts: files.flatMap((file) => [
+        post({ image: uses(file) }),
+        post({ image: uses(file), state: file.id, publishDate: daysAgo(9) }),
+      ]),
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('keeps a media published fewer days ago than the setting', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({ image: uses(episode), publishDate: daysAgo(9) }),
+        post({ image: uses(episode), publishDate: daysAgo(2) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('never touches an upload no post uses, a picture or a file of another storage', async () => {
+    const library = media('library');
+    const avatar = media('avatar', { userPicture: [{ id: 'user-1' }] });
+    const outside = media('outside', { path: 'https://cdn.other/a.mp4' });
+    const { service, deleted } = setup({
+      media: [library, avatar, outside],
+      posts: [post({ image: uses(avatar, outside) })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('deletes a media whose posts were all deleted days ago', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({ image: uses(episode), state: 'QUEUE', deletedAt: daysAgo(4) }),
+        post({ image: uses(episode), state: 'DRAFT', deletedAt: daysAgo(6) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([episode.path]);
+    expect(deleted()).toEqual(['episode']);
+  });
+
+  it('waits the days from the deletion of a post', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode), deletedAt: daysAgo(1) })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+  });
+
+  it('keeps a media a set or a signature uses', async () => {
+    const inSet = media('in-set');
+    const inSignature = media('in-signature');
+    const { service, deleted } = setup({
+      media: [inSet, inSignature],
+      posts: [post({ image: uses(inSet, inSignature) })],
+      sets: [
+        {
+          organizationId: 'org-a',
+          content: JSON.stringify({ posts: [{ image: [inSet] }] }),
+        },
+      ],
+      signatures: [
+        {
+          organizationId: 'org-a',
+          deletedAt: null,
+          content: `<p><img src="${inSignature.path}"></p>`,
+        },
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+  });
+
+  it('keeps a media of a post that is published again and again', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode), intervalInDays: 7 })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+  });
+
+  it('finds a media in the settings and the text of a post', async () => {
+    const thumbnail = media('thumbnail', {
+      path: 'https://app.example/uploads/2026/12/01/thumbnail.jpg',
+    });
+    const inline = media('inline');
+    const { service, deleted } = setup({
+      media: [thumbnail, inline],
+      posts: [
+        post({ image: uses(thumbnail, inline) }),
+        post({
+          state: 'QUEUE',
+          settings: JSON.stringify({ thumbnail: { path: thumbnail.path } }),
+        }),
+        post({ state: 'QUEUE', content: `<img src="${inline.path}">` }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+  });
+
+  it('keeps the organizations apart', async () => {
+    const shared = media('shared');
+    const onlyElsewhere = media('only-elsewhere');
+    const ofOrgB = media('of-org-b', { organizationId: 'org-b' });
+    const { service, deleted } = setup({
+      media: [shared, onlyElsewhere, ofOrgB],
+      posts: [
+        post({ image: uses(shared) }),
+        post({ organizationId: 'org-b', state: 'QUEUE', image: uses(shared) }),
+        post({ organizationId: 'org-b', image: uses(onlyElsewhere, ofOrgB) }),
+      ],
+      cleanups: [
+        cleanup(),
+        cleanup({ organizationId: 'org-b', enabled: false }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual(['shared']);
+  });
+
+  it('keeps the media row deleted when its file cannot be removed', async () => {
+    const episode = media('episode');
+    mockStorage.removeFile.mockRejectedValue(new Error('EACCES'));
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual(['episode']);
+    expect(db.mediaCleanup.rows[0].lastDeleted).toBe(1);
+    expect(db.mediaCleanup.rows[0].lastFreedBytes).toBe(BigInt(0));
+  });
+
+  it('previews the count and size without deleting anything', async () => {
+    const old = media('old', { fileSize: 300 });
+    const recent = media('recent');
+    mockStorage.fileSize.mockImplementation(async (path: string) =>
+      path === old.path ? undefined : 2000
+    );
+    const { service, deleted } = setup({
+      media: [old, recent],
+      posts: [
+        post({ image: uses(old), publishDate: daysAgo(20) }),
+        post({ image: uses(recent), publishDate: daysAgo(5) }),
+      ],
+    });
+
+    expect(await service.previewCleanup('org-a')).toEqual({
+      count: 2,
+      bytes: 2300,
+    });
+    expect(await service.previewCleanup('org-a', 10)).toEqual({
+      count: 1,
+      bytes: 300,
+    });
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('answers the defaults until the organization saves a choice', async () => {
+    const { service } = setup({ media: [], cleanups: [] });
+
+    expect(await service.getCleanup('org-a')).toEqual({
+      enabled: false,
+      days: 3,
+      lastRunAt: null,
+      lastDeleted: 0,
+      lastFreedBytes: 0,
+      totalFreedBytes: 0,
+    });
+    expect(
+      await service.saveCleanup('org-a', { enabled: true, days: 7 })
+    ).toEqual(expect.objectContaining({ enabled: true, days: 7 }));
+    expect(await service.getCleanup('org-a')).toEqual(
+      expect.objectContaining({ enabled: true, days: 7 })
+    );
+  });
+});
+
+describe('MediaCleanupDto', () => {
+  const errorsOf = async (body: Record<string, unknown>) =>
+    (await validate(plainToInstance(MediaCleanupDto, body))).map(
+      (e) => e.property
+    );
+
+  it('takes a switch and a number of days', async () => {
+    expect(await errorsOf({ enabled: true, days: 3 })).toEqual([]);
+    expect(await errorsOf({ enabled: false, days: 365 })).toEqual([]);
+  });
+
+  it('refuses no days, a fraction, more than a year and a text switch', async () => {
+    expect(await errorsOf({ enabled: true, days: 0 })).toEqual(['days']);
+    expect(await errorsOf({ enabled: true, days: 1.5 })).toEqual(['days']);
+    expect(await errorsOf({ enabled: true, days: 366 })).toEqual(['days']);
+    expect(await errorsOf({ enabled: 'yes', days: 3 })).toEqual(['enabled']);
+  });
+});

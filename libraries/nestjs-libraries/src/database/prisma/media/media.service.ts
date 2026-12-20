@@ -5,6 +5,7 @@ import { generationError } from '@gitroom/nestjs-libraries/openai/generation.err
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { Organization } from '@prisma/client';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
+import { MediaCleanupDto } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
 import { VideoManager } from '@gitroom/nestjs-libraries/videos/video.manager';
 import { VideoDto } from '@gitroom/nestjs-libraries/dtos/videos/video.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
@@ -26,6 +27,8 @@ import {
   getMaxSize,
   uploadStreamToStorage,
 } from '@gitroom/nestjs-libraries/upload/custom.upload.validation';
+
+const CLEANUP_PAGE = 20;
 
 // What every upload is normalized to before a provider ever sees it. The
 // service applies exactly these, so a platform-specific need belongs in the
@@ -96,6 +99,121 @@ export class MediaService {
 
   async deleteMedia(org: string, id: string) {
     return this._mediaRepository.deleteMedia(org, id);
+  }
+
+  async getCleanup(org: string) {
+    const cleanup = await this._mediaRepository.getCleanup(org);
+    return {
+      enabled: cleanup?.enabled ?? false,
+      days: cleanup?.days ?? 3,
+      lastRunAt: cleanup?.lastRunAt ?? null,
+      lastDeleted: cleanup?.lastDeleted ?? 0,
+      lastFreedBytes: Number(cleanup?.lastFreedBytes ?? 0),
+      totalFreedBytes: Number(cleanup?.totalFreedBytes ?? 0),
+    };
+  }
+
+  async saveCleanup(org: string, body: MediaCleanupDto) {
+    await this._mediaRepository.saveCleanup(org, {
+      enabled: body.enabled,
+      days: body.days,
+    });
+    return this.getCleanup(org);
+  }
+
+  async previewCleanup(org: string, days?: number) {
+    const media = await this.cleanableMedia(
+      org,
+      days || (await this.getCleanup(org)).days
+    );
+    return {
+      count: media.length,
+      bytes: media.reduce((all, item) => all + item.bytes, 0),
+    };
+  }
+
+  // One page of the organizations that turned the cleanup on; returns the
+  // cursor of the next page, or null after the last one
+  async cleanupPublishedMedia(cursor?: string) {
+    const page = await this._mediaRepository.cleanupOrganizations(
+      CLEANUP_PAGE,
+      cursor
+    );
+    for (const { organizationId, days } of page) {
+      try {
+        await this.cleanupOrganizationMedia(organizationId, days);
+      } catch (err) {
+        console.error(
+          `Media cleanup failed for organization ${organizationId}:`,
+          (err as Error)?.message
+        );
+      }
+    }
+    return page.length === CLEANUP_PAGE
+      ? page[page.length - 1].organizationId
+      : null;
+  }
+
+  // the row goes first: a file left behind only wastes space, a row without
+  // its file would be a broken item in the media library
+  private async cleanupOrganizationMedia(org: string, days: number) {
+    let deleted = 0;
+    let bytes = 0;
+    for (const media of await this.cleanableMedia(org, days)) {
+      await this._mediaRepository.deleteMedia(org, media.id);
+      deleted++;
+      try {
+        await this.storage.removeFile(media.path);
+        bytes += media.bytes;
+      } catch (err) {
+        console.error(
+          `Could not remove the file of cleaned media ${media.id}:`,
+          (err as Error)?.message
+        );
+      }
+    }
+    await this._mediaRepository.recordCleanup(org, deleted, bytes);
+  }
+
+  // A file the organization's posts no longer need: every live post that uses
+  // it is published and none repeats, no set or signature has it, and the
+  // last publish (or the deletion of a post) is the given days old
+  private async cleanableMedia(org: string, days: number) {
+    const before = Date.now() - days * 24 * 60 * 60 * 1000;
+    const cleanable: { id: string; path: string; bytes: number }[] = [];
+
+    for (const media of await this._mediaRepository.cleanupCandidates(org)) {
+      if (!this.storage.isStoredUrl(media.path)) {
+        continue;
+      }
+
+      const { posts, templates } = await this._mediaRepository.mediaUses(
+        org,
+        media
+      );
+      const needed = posts.some(
+        (post) =>
+          !post.deletedAt &&
+          (post.state !== 'PUBLISHED' || !!post.intervalInDays)
+      );
+      const last = Math.max(
+        ...posts.map((post) => (post.deletedAt || post.publishDate).getTime())
+      );
+      if (!posts.length || templates || needed || last > before) {
+        continue;
+      }
+
+      const size = await this.storage
+        .fileSize?.(media.path)
+        .catch((): undefined => undefined);
+      cleanable.push({
+        id: media.id,
+        path: media.path,
+        bytes: size ?? media.fileSize,
+      });
+    }
+
+    return cleanable;
   }
 
   getMediaById(id: string) {

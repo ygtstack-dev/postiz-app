@@ -4,7 +4,13 @@ import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/sa
 
 @Injectable()
 export class MediaRepository {
-  constructor(private _media: PrismaRepository<'media'>) {}
+  constructor(
+    private _media: PrismaRepository<'media'>,
+    private _post: PrismaRepository<'post'>,
+    private _sets: PrismaRepository<'sets'>,
+    private _signatures: PrismaRepository<'signatures'>,
+    private _mediaCleanup: PrismaRepository<'mediaCleanup'>
+  ) {}
 
   saveFile(org: string, fileName: string, filePath: string, originalName?: string) {
     return this._media.model.media.create({
@@ -170,5 +176,118 @@ export class MediaRepository {
       pages,
       results,
     };
+  }
+
+  getCleanup(org: string) {
+    return this._mediaCleanup.model.mediaCleanup.findUnique({
+      where: {
+        organizationId: org,
+      },
+    });
+  }
+
+  saveCleanup(org: string, data: { enabled: boolean; days: number }) {
+    return this._mediaCleanup.model.mediaCleanup.upsert({
+      where: {
+        organizationId: org,
+      },
+      create: {
+        organizationId: org,
+        ...data,
+      },
+      update: data,
+    });
+  }
+
+  cleanupOrganizations(take: number, cursor?: string) {
+    return this._mediaCleanup.model.mediaCleanup.findMany({
+      where: {
+        enabled: true,
+        organization: {
+          deletedAt: null,
+        },
+        ...(cursor ? { organizationId: { gt: cursor } } : {}),
+      },
+      orderBy: {
+        organizationId: 'asc',
+      },
+      select: {
+        organizationId: true,
+        days: true,
+      },
+      take,
+    });
+  }
+
+  recordCleanup(org: string, deleted: number, bytes: number) {
+    return this._mediaCleanup.model.mediaCleanup.update({
+      where: {
+        organizationId: org,
+      },
+      data: {
+        lastRunAt: new Date(),
+        lastDeleted: deleted,
+        lastFreedBytes: BigInt(bytes),
+        totalFreedBytes: { increment: BigInt(bytes) },
+      },
+      select: {
+        organizationId: true,
+      },
+    });
+  }
+
+  // a user picture, an agency logo or an app icon is never a post's file
+  cleanupCandidates(org: string) {
+    return this._media.model.media.findMany({
+      where: {
+        organizationId: org,
+        deletedAt: null,
+        userPicture: { none: {} },
+        agencies: { none: {} },
+        oauthApps: { none: {} },
+      },
+      select: {
+        id: true,
+        path: true,
+        fileSize: true,
+      },
+    });
+  }
+
+  // every post of the organization, deleted ones too, whose media, settings
+  // or text has the media, and whether a set or a signature still has it
+  async mediaUses(org: string, media: { id: string; path: string }) {
+    const has = (field: string) =>
+      [media.id, media.path].map((key) => ({ [field]: { contains: key } }));
+
+    const [posts, sets, signatures] = await Promise.all([
+      this._post.model.post.findMany({
+        where: {
+          organizationId: org,
+          OR: [...has('image'), ...has('settings'), ...has('content')],
+        },
+        select: {
+          state: true,
+          publishDate: true,
+          deletedAt: true,
+          intervalInDays: true,
+        },
+      }),
+      this._sets.model.sets.count({
+        where: {
+          organizationId: org,
+          OR: has('content'),
+        },
+      }),
+      this._signatures.model.signatures.count({
+        where: {
+          organizationId: org,
+          deletedAt: null,
+          OR: has('content'),
+        },
+      }),
+    ]);
+
+    return { posts, templates: sets + signatures };
   }
 }

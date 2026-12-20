@@ -7,6 +7,7 @@ import {
   HttpException,
   Param,
   Post,
+  Put,
   Query,
   Req,
   Res,
@@ -26,6 +27,15 @@ import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 import { VideoDto } from '@gitroom/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@gitroom/nestjs-libraries/dtos/videos/video.function.dto';
+import {
+  MediaCleanupDto,
+  MediaCleanupPreviewDto,
+} from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
+import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
+import {
+  AuthorizationActions,
+  Sections,
+} from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
 @ApiTags('Media')
 @Controller('/media')
@@ -227,6 +237,28 @@ export class MediaController {
   @Get('/video-options')
   getVideos() {
     return this._mediaService.getVideoOptions();
+  }
+
+  @Get('/cleanup')
+  getCleanup(@GetOrgFromRequest() org: Organization) {
+    return this._mediaService.getCleanup(org.id);
+  }
+
+  @Get('/cleanup/preview')
+  previewCleanup(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: MediaCleanupPreviewDto
+  ) {
+    return this._mediaService.previewCleanup(org.id, query.days);
+  }
+
+  @Put('/cleanup')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  saveCleanup(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: MediaCleanupDto
+  ) {
+    return this._mediaService.saveCleanup(org.id, body);
   }
 
   @Post('/video/function')
