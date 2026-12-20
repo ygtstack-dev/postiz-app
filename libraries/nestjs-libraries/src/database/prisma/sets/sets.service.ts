@@ -10,12 +10,42 @@ export class SetsService {
     return this._setsRepository.getTotal(orgId);
   }
 
-  getSets(orgId: string) {
-    return this._setsRepository.getSets(orgId);
+  async getSets(orgId: string) {
+    return (await this._setsRepository.getSets(orgId)).map((set) => ({
+      ...set,
+      content: this.withoutCaptionFiles(set.content),
+    }));
   }
 
   createSet(orgId: string, body: SetsDto) {
-    return this._setsRepository.createSet(orgId, body);
+    return this._setsRepository.createSet(orgId, {
+      ...body,
+      content: this.withoutCaptionFiles(body.content),
+    });
+  }
+
+  // A set is reused for every episode, its captions file belongs to one:
+  // only the file is dropped, its language and track name stay
+  private withoutCaptionFiles(content: string) {
+    try {
+      const set = JSON.parse(content);
+      if (!Array.isArray(set?.posts)) {
+        return content;
+      }
+
+      return JSON.stringify({
+        ...set,
+        posts: set.posts.map((post: any) => {
+          if (!post?.settings?.captions) {
+            return post;
+          }
+          const { captions, ...settings } = post.settings;
+          return { ...post, settings };
+        }),
+      });
+    } catch (e) {
+      return content;
+    }
   }
 
   deleteSet(orgId: string, id: string) {
