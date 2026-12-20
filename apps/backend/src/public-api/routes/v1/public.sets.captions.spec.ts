@@ -108,7 +108,7 @@ jest.mock(
 
 const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
 
-describe('Public API sets and captions', () => {
+describe('Public API sets, captions and channel videos', () => {
   let app: INestApplication;
   let base: string;
   let stored: {
@@ -118,6 +118,7 @@ describe('Public API sets and captions', () => {
     content: string;
   }[];
   const uploadCaptions = jest.fn();
+  const channelVideos = jest.fn();
 
   beforeEach(async () => {
     stored = [
@@ -130,6 +131,7 @@ describe('Public API sets and captions', () => {
       { id: 'set-b', organizationId: 'org-b', name: 'Asya', content: '{}' },
     ];
     uploadCaptions.mockReset().mockResolvedValue({ result: true });
+    channelVideos.mockReset().mockResolvedValue([{ id: '730' }]);
 
     // the sets of both organizations, filtered the way Prisma filters them
     const matches = (where: any) => (set: any) =>
@@ -171,6 +173,7 @@ describe('Public API sets and captions', () => {
           ),
         },
         { provide: PostsService, useValue: { uploadCaptions } },
+        { provide: IntegrationService, useValue: { channelVideos } },
         {
           provide: OrganizationService,
           useValue: {
@@ -180,7 +183,6 @@ describe('Public API sets and captions', () => {
         },
         ...[
           OAuthService,
-          IntegrationService,
           MediaService,
           NotificationService,
           IntegrationManager,
@@ -300,6 +302,39 @@ describe('Public API sets and captions', () => {
 
     expect(res.status).toBe(404);
     expect(stored.map((set) => set.id)).toEqual(['set-a', 'set-b']);
+  });
+
+  it('lists the videos of a channel for the organization of the key', async () => {
+    const res = await call('/analytics/ch-1/videos?days=7', {}, 'key-a');
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([{ id: '730' }]);
+    expect(channelVideos).toHaveBeenCalledWith('org-a', 'ch-1', 7);
+  });
+
+  it('reads the videos of the last 30 days when no days are given', async () => {
+    await call('/analytics/ch-1/videos', {}, 'key-a');
+
+    expect(channelVideos).toHaveBeenCalledWith('org-a', 'ch-1', 30);
+  });
+
+  it('refuses days outside 1 to 365', async () => {
+    for (const days of ['0', '366', 'abc']) {
+      const res = await call(
+        `/analytics/ch-1/videos?days=${days}`,
+        {},
+        'key-a'
+      );
+      expect(res.status).toBe(400);
+    }
+    expect(channelVideos).not.toHaveBeenCalled();
+  });
+
+  it('lists no videos without an API key', async () => {
+    const res = await call('/analytics/ch-1/videos');
+
+    expect(res.status).toBe(401);
+    expect(channelVideos).not.toHaveBeenCalled();
   });
 
   it('uploads captions to a post of the organization of the key', async () => {

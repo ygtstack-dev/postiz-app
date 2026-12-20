@@ -61,6 +61,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { GetOrgActivityDto } from '@gitroom/nestjs-libraries/dtos/analytics/get.org.activity.dto';
+import { ChannelVideosDto } from '@gitroom/nestjs-libraries/dtos/analytics/channel.videos.dto';
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import dayjs from 'dayjs';
@@ -772,6 +773,22 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._postsService.checkPostAnalytics(org.id, postId, +date);
+  }
+
+  // Videos published outside Postiz too, with their counts, read from the
+  // platform; 30 days unless asked otherwise
+  @Get('/analytics/:integration/videos')
+  async getChannelVideos(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: ChannelVideosDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.channelVideos(
+      org.id,
+      integration,
+      query.days || 30
+    );
   }
 
   @Post('/integration-trigger/:id')

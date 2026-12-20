@@ -170,6 +170,7 @@ export class IntegrationsController {
             changeProfilePicture: !!findIntegration?.changeProfilePicture,
             changeNickName: !!findIntegration?.changeNickname,
             uploadCaptions: !!findIntegration?.uploadCaptions,
+            channelVideos: !!findIntegration?.channelVideos,
             captionsLanguage: findIntegration?.captionsLanguage || '',
             analyticsDays: findIntegration?.analyticsDays?.() || [],
             customer: p.customer,

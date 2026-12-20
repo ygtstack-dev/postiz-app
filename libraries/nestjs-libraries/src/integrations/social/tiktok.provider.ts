@@ -1,6 +1,7 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  ChannelVideo,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
@@ -24,6 +25,22 @@ import { createReadStream } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+
+// 1000 videos at most, far more than a channel publishes in a year
+const MAX_VIDEO_PAGES = 50;
+const VIDEO_FIELDS = [
+  'id',
+  'title',
+  'video_description',
+  'create_time',
+  'duration',
+  'share_url',
+  'cover_image_url',
+  'view_count',
+  'like_count',
+  'comment_count',
+  'share_count',
+].join(',');
 
 @Rules(
   [
@@ -1222,6 +1239,79 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       console.error('Error fetching TikTok missing content:', err);
       return [];
     }
+  }
+
+  // The videos of the period, newest first, 20 a page as TikTok allows.
+  // A page whose oldest video is before the period ends the list: a pinned
+  // older video at the top of the first page does not.
+  async channelVideos(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ChannelVideo[]> {
+    const since = dayjs().subtract(days, 'day').unix();
+    const videos: ChannelVideo[] = [];
+    let cursor: number | undefined;
+
+    for (let page = 0; page < MAX_VIDEO_PAGES; page++) {
+      const { data } = await (
+        await this.fetch(
+          `https://open.tiktokapis.com/v2/video/list/?fields=${VIDEO_FIELDS}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({
+              max_count: 20,
+              ...(cursor ? { cursor } : {}),
+            }),
+          },
+          'tiktok video list'
+        )
+      ).json();
+
+      const list: any[] = data?.videos || [];
+      videos.push(
+        ...list
+          .filter((video) => !video.create_time || video.create_time >= since)
+          .map((video) => this.channelVideo(video))
+      );
+
+      const oldest = list[list.length - 1]?.create_time;
+      if (!data?.has_more || !data?.cursor || (oldest && oldest < since)) {
+        break;
+      }
+      cursor = data.cursor;
+    }
+
+    return videos;
+  }
+
+  private channelVideo(video: any): ChannelVideo {
+    const count = (value: unknown) =>
+      typeof value === 'number' ? value : null;
+    const text = (value: unknown) =>
+      typeof value === 'string' && value ? value : null;
+
+    return {
+      id: String(video.id),
+      title: [...(video.title || video.video_description || '')]
+        .slice(0, 150)
+        .join(''),
+      create_time:
+        typeof video.create_time === 'number'
+          ? new Date(video.create_time * 1000).toISOString()
+          : null,
+      duration: count(video.duration),
+      share_url: text(video.share_url),
+      cover_image_url: text(video.cover_image_url),
+      view_count: count(video.view_count),
+      like_count: count(video.like_count),
+      comment_count: count(video.comment_count),
+      share_count: count(video.share_count),
+    };
   }
 
   // Posts published before moderation finished keep their publish_id

@@ -9,6 +9,7 @@ import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
+  ChannelVideo,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration, Organization } from '@prisma/client';
@@ -18,6 +19,7 @@ import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
+  BadBody,
   NotEnoughScopes,
   RefreshToken,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
@@ -385,6 +387,88 @@ export class IntegrationService {
       );
     }
 
+    this.refuseUnavailableChannel(integration);
+    const accessToken = await this.channelToken(integration, provider);
+
+    return provider.uploadCaptions(accessToken, videoId, captions, integration);
+  }
+
+  // The videos of a channel of the organization as the platform lists them,
+  // kept an hour like the channel analytics
+  async channelVideos(
+    orgId: string,
+    id: string,
+    days: number
+  ): Promise<ChannelVideo[]> {
+    const integration =
+      await this._integrationRepository.getActiveIntegrationById(id, orgId);
+    if (!integration) {
+      throw new HttpException(
+        { code: 'channel_not_found', message: 'Channel not found' },
+        404
+      );
+    }
+
+    const provider = this._integrationManager.getSocialIntegration(
+      integration.providerIdentifier
+    );
+    if (!provider?.channelVideos) {
+      throw new HttpException(
+        {
+          code: 'unsupported_provider',
+          message: `${integration.providerIdentifier} channels do not list their videos`,
+        },
+        400
+      );
+    }
+    this.refuseUnavailableChannel(integration);
+
+    const key = `integration:${orgId}:${id}:videos:${days}`;
+    const cached = await ioRedis.get(key);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+
+    const list = (token: string) =>
+      provider.channelVideos!(integration.internalId, token, days);
+    let videos: ChannelVideo[];
+    try {
+      videos = await list(await this.channelToken(integration, provider)).catch(
+        async (err) => {
+          if (!(err instanceof RefreshToken)) {
+            throw err;
+          }
+          return list(await this.channelToken(integration, provider, true));
+        }
+      );
+    } catch (err) {
+      // the platform still limits the rate after the retries of this.fetch
+      if (
+        err instanceof BadBody &&
+        /rate_limit_exceeded|Rate limit/.test(JSON.stringify(err.details))
+      ) {
+        throw new HttpException(
+          {
+            code: 'rate_limited',
+            message:
+              'The platform limits the requests of this channel, try again in a few minutes',
+          },
+          429
+        );
+      }
+      throw err;
+    }
+
+    await ioRedis.set(
+      key,
+      JSON.stringify(videos),
+      'EX',
+      !process.env.NODE_ENV || process.env.NODE_ENV === 'development' ? 1 : 3600
+    );
+    return videos;
+  }
+
+  private refuseUnavailableChannel(integration: Integration) {
     if (
       integration.disabled ||
       integration.refreshNeeded ||
@@ -399,33 +483,38 @@ export class IntegrationService {
         400
       );
     }
+  }
 
-    let accessToken = integration.token;
+  // The stored token, or a new one when it expired or the platform refused it
+  private async channelToken(
+    integration: Integration,
+    provider: SocialProvider,
+    force = false
+  ) {
     if (
-      dayjs(integration.tokenExpiration).isBefore(dayjs()) &&
-      !provider.noRefreshBeforeCall
+      !force &&
+      (!dayjs(integration.tokenExpiration).isBefore(dayjs()) ||
+        provider.noRefreshBeforeCall)
     ) {
-      const refresh = await this._refreshIntegrationService.refresh(
-        integration
-      );
-      if (!refresh) {
-        throw new HttpException(
-          {
-            code: 'channel_unavailable',
-            message:
-              'The channel token could not be refreshed, reconnect the channel in Postiz',
-          },
-          400
-        );
-      }
-
-      accessToken = refresh.accessToken;
-      if (provider.refreshWait) {
-        await timer(10000);
-      }
+      return integration.token;
     }
 
-    return provider.uploadCaptions(accessToken, videoId, captions, integration);
+    const refresh = await this._refreshIntegrationService.refresh(integration);
+    if (!refresh) {
+      throw new HttpException(
+        {
+          code: 'channel_unavailable',
+          message:
+            'The channel token could not be refreshed, reconnect the channel in Postiz',
+        },
+        400
+      );
+    }
+
+    if (provider.refreshWait) {
+      await timer(10000);
+    }
+    return refresh.accessToken;
   }
 
   async refreshToken(provider: SocialProvider, refresh: string) {

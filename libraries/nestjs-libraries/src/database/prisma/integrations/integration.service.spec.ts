@@ -1,5 +1,10 @@
 import dayjs from 'dayjs';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import {
+  BadBody,
+  RefreshToken,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 jest.mock('@gitroom/helpers/utils/timer', () => ({
   timer: () => Promise.resolve(),
@@ -11,6 +16,9 @@ jest.mock('@gitroom/nestjs-libraries/upload/upload.factory', () => ({
 }));
 jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: class {},
+}));
+jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: { get: jest.fn(), set: jest.fn() },
 }));
 
 describe('IntegrationService.uploadCaptions', () => {
@@ -212,5 +220,204 @@ describe('IntegrationService.uploadCaptions', () => {
         await refusal(service.uploadCaptions('channel-1', 'video-1', captions))
       ).toEqual({ status: 400, code: 'channel_unavailable' });
     });
+  });
+});
+
+describe('IntegrationService.channelVideos', () => {
+  const redis = ioRedis as unknown as { get: jest.Mock; set: jest.Mock };
+  const videos = [{ id: '7300000000000000001', title: 'Bölüm 12' }];
+
+  const setup = (
+    integration: Record<string, any> | null,
+    provider: Record<string, any> | undefined,
+    refreshed: false | { accessToken: string } = { accessToken: 'fresh' }
+  ) => {
+    const repository = {
+      getActiveIntegrationById: jest.fn().mockResolvedValue(integration),
+    };
+    const manager = {
+      getSocialIntegration: jest.fn().mockReturnValue(provider),
+    };
+    const refresh = { refresh: jest.fn().mockResolvedValue(refreshed) };
+    const service = new IntegrationService(
+      repository as any,
+      {} as any,
+      manager as any,
+      {} as any,
+      refresh as any,
+      {} as any,
+      {} as any
+    );
+    return { service, repository, refresh };
+  };
+
+  const channel = (overrides: Record<string, any> = {}) => ({
+    id: 'channel-1',
+    internalId: 'open-id',
+    providerIdentifier: 'tiktok',
+    token: 'stored',
+    tokenExpiration: dayjs().add(1, 'hour').toDate(),
+    disabled: false,
+    refreshNeeded: false,
+    inBetweenSteps: false,
+    ...overrides,
+  });
+
+  const refusal = (promise: Promise<unknown>) =>
+    promise.then(
+      () => undefined,
+      (err: any) => ({
+        status: err.getStatus?.(),
+        response: err.getResponse?.(),
+      })
+    );
+
+  beforeEach(() => {
+    redis.get.mockReset().mockResolvedValue(null);
+    redis.set.mockReset().mockResolvedValue('OK');
+  });
+
+  it('lists the videos of a channel of the organization and keeps them an hour', async () => {
+    const provider = { channelVideos: jest.fn().mockResolvedValue(videos) };
+    const { service, repository } = setup(channel(), provider);
+
+    expect(await service.channelVideos('org-1', 'channel-1', 30)).toEqual(
+      videos
+    );
+    expect(repository.getActiveIntegrationById).toHaveBeenCalledWith(
+      'channel-1',
+      'org-1'
+    );
+    expect(provider.channelVideos).toHaveBeenCalledWith(
+      'open-id',
+      'stored',
+      30
+    );
+    expect(redis.set).toHaveBeenCalledWith(
+      'integration:org-1:channel-1:videos:30',
+      JSON.stringify(videos),
+      'EX',
+      3600
+    );
+  });
+
+  it('answers from the cache within the hour', async () => {
+    redis.get.mockResolvedValue(JSON.stringify(videos));
+    const provider = { channelVideos: jest.fn() };
+    const { service } = setup(channel(), provider);
+
+    expect(await service.channelVideos('org-1', 'channel-1', 30)).toEqual(
+      videos
+    );
+    expect(redis.get).toHaveBeenCalledWith(
+      'integration:org-1:channel-1:videos:30'
+    );
+    expect(provider.channelVideos).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 to a channel of another organization', async () => {
+    const provider = { channelVideos: jest.fn() };
+    const { service } = setup(null, provider);
+
+    expect(
+      await refusal(service.channelVideos('org-1', 'channel-b', 30))
+    ).toEqual({
+      status: 404,
+      response: { code: 'channel_not_found', message: 'Channel not found' },
+    });
+    expect(provider.channelVideos).not.toHaveBeenCalled();
+  });
+
+  it('answers 400 to a channel whose platform lists no videos', async () => {
+    const { service } = setup(channel({ providerIdentifier: 'x' }), {});
+
+    const refused = await refusal(
+      service.channelVideos('org-1', 'channel-1', 30)
+    );
+
+    expect(refused?.status).toBe(400);
+    expect(refused?.response).toEqual(
+      expect.objectContaining({ code: 'unsupported_provider' })
+    );
+  });
+
+  it('refuses a channel that has to be reconnected', async () => {
+    const provider = { channelVideos: jest.fn() };
+    const { service } = setup(channel({ refreshNeeded: true }), provider);
+
+    const refused = await refusal(
+      service.channelVideos('org-1', 'channel-1', 30)
+    );
+
+    expect(refused?.status).toBe(400);
+    expect(refused?.response).toEqual(
+      expect.objectContaining({ code: 'channel_unavailable' })
+    );
+    expect(provider.channelVideos).not.toHaveBeenCalled();
+  });
+
+  it('refreshes an expired token first', async () => {
+    const provider = { channelVideos: jest.fn().mockResolvedValue(videos) };
+    const { service, refresh } = setup(
+      channel({ tokenExpiration: dayjs().subtract(1, 'hour').toDate() }),
+      provider
+    );
+
+    await service.channelVideos('org-1', 'channel-1', 7);
+
+    expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.channelVideos).toHaveBeenCalledWith('open-id', 'fresh', 7);
+  });
+
+  it('refreshes a token the platform refused and asks once more', async () => {
+    const provider = {
+      channelVideos: jest
+        .fn()
+        .mockRejectedValueOnce(
+          new RefreshToken(
+            'tiktok',
+            '{"error":{"code":"access_token_invalid"}}',
+            '{}'
+          )
+        )
+        .mockResolvedValueOnce(videos),
+    };
+    const { service, refresh } = setup(channel(), provider);
+
+    expect(await service.channelVideos('org-1', 'channel-1', 30)).toEqual(
+      videos
+    );
+    expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(provider.channelVideos).toHaveBeenLastCalledWith(
+      'open-id',
+      'fresh',
+      30
+    );
+  });
+
+  it('answers 429 when the platform still limits the rate', async () => {
+    const provider = {
+      channelVideos: jest
+        .fn()
+        .mockRejectedValue(
+          new BadBody(
+            'tiktok',
+            '{"error":{"code":"rate_limit_exceeded"}}',
+            '{}',
+            'TikTok API rate limit exceeded, please try again later'
+          )
+        ),
+    };
+    const { service } = setup(channel(), provider);
+
+    const refused = await refusal(
+      service.channelVideos('org-1', 'channel-1', 30)
+    );
+
+    expect(refused?.status).toBe(429);
+    expect(refused?.response).toEqual(
+      expect.objectContaining({ code: 'rate_limited' })
+    );
+    expect(redis.set).not.toHaveBeenCalled();
   });
 });

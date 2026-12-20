@@ -75,6 +75,26 @@ export interface IAuthenticator {
     id: string,
     accessToken: string
   ): Promise<{ id: string; url: string }[]>;
+  channelVideos?(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ChannelVideo[]>; // The videos the channel published in the last `days`, newest first, whoever published them; read only
+}
+
+// A video of a channel with its lifetime counts, null where the platform
+// gave no value
+export interface ChannelVideo {
+  id: string;
+  title: string; // The first 150 characters
+  create_time: string | null; // ISO
+  duration: number | null; // Seconds
+  share_url: string | null;
+  cover_image_url: string | null;
+  view_count: number | null;
+  like_count: number | null;
+  comment_count: number | null;
+  share_count: number | null;
 }
 
 export interface AnalyticsBreakdown {

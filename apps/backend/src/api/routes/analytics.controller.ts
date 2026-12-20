@@ -4,6 +4,7 @@ import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.reque
 import { ApiTags } from '@nestjs/swagger';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
+import { ChannelVideosDto } from '@gitroom/nestjs-libraries/dtos/analytics/channel.videos.dto';
 
 @ApiTags('Analytics')
 @Controller('/analytics')
@@ -32,6 +33,19 @@ export class AnalyticsController {
       org.id,
       integration,
       +date
+    );
+  }
+
+  @Get('/:integration/videos')
+  async getChannelVideos(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: ChannelVideosDto
+  ) {
+    return this._integrationService.channelVideos(
+      org.id,
+      integration,
+      query.days || 30
     );
   }
 
