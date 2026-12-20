@@ -55,6 +55,7 @@ const mockMeta = (
     thumbnail?: () => Response;
     captionsList?: () => Response;
     captionsUpload?: (body: FormData) => Response;
+    videoStatus?: () => Response;
   } = {}
 ) => {
   const calls: Call[] = [];
@@ -163,6 +164,9 @@ const mockMeta = (
     }
 
     if (url.pathname === '/v25.0/video-9' && method === 'GET') {
+      if (overrides.videoStatus) {
+        return overrides.videoStatus();
+      }
       return new Response(
         JSON.stringify({ status: { video_status: 'ready' } }),
         { status: 200 }
@@ -657,6 +661,191 @@ describe('FacebookProvider video posts', () => {
       );
       expect((posts[0].body as FormData).has('captions_file')).toBe(false);
       expect((posts[1].body as FormData).has('captions_file')).toBe(true);
+    });
+
+    it('replaces the automatic captions Facebook did not list when it refuses the language', async () => {
+      let attempts = 0;
+      const calls = mockMeta(mp4(75), {
+        captionsUpload: (body) => {
+          if (!body.has('captions_file')) {
+            return new Response(JSON.stringify({ success: true }), {
+              status: 200,
+            });
+          }
+          attempts++;
+          return attempts === 1
+            ? graphError(482, undefined, 'locale applied')
+            : new Response(JSON.stringify({ success: true }), { status: 200 });
+        },
+      });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      const posts = calls.filter(
+        (c) => c.url.pathname.endsWith('/captions') && c.method === 'POST'
+      );
+      expect(
+        posts.map((c) => (c.body as FormData).has('captions_file'))
+      ).toEqual([true, false, true]);
+      expect((posts[1].body as FormData).get('locales_to_delete')).toBe(
+        '["tr_TR"]'
+      );
+      expect(result.status).toBe('success');
+      expect(console.warn).not.toHaveBeenCalledWith(
+        'Facebook did not add the captions to the video',
+        expect.anything()
+      );
+    });
+
+    it('removes the language only once', async () => {
+      const calls = mockMeta(mp4(75), {
+        captionsList: () =>
+          new Response(
+            JSON.stringify({
+              data: [{ locale: 'tr_TR', is_auto_generated: true }],
+            }),
+            { status: 200 }
+          ),
+        captionsUpload: (body) =>
+          body.has('captions_file')
+            ? graphError(482, undefined, 'locale applied')
+            : new Response(JSON.stringify({ success: true }), { status: 200 }),
+      });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      const removals = calls.filter(
+        (c) =>
+          c.url.pathname.endsWith('/captions') &&
+          c.method === 'POST' &&
+          (c.body as FormData).has('locales_to_delete')
+      );
+      expect(removals).toHaveLength(1);
+      expect(uploads(calls)).toHaveLength(1);
+      expect(result.status).toBe('success');
+      expect(console.warn).toHaveBeenCalledWith(
+        'Facebook did not add the captions to the video',
+        expect.objectContaining({ videoId: 'reel-1' })
+      );
+    });
+
+    it('leaves the language alone when the caption list could not be read', async () => {
+      const calls = mockMeta(mp4(75), {
+        captionsList: () => graphError(100, undefined, 'Invalid parameter'),
+        captionsUpload: (body) =>
+          body.has('captions_file')
+            ? graphError(482, undefined, 'locale applied')
+            : new Response(JSON.stringify({ success: true }), { status: 200 }),
+      });
+
+      await publish({ captions: SRT, captions_language: 'tr_TR' });
+
+      expect(
+        calls.filter(
+          (c) =>
+            c.url.pathname.endsWith('/captions') &&
+            c.method === 'POST' &&
+            (c.body as FormData).has('locales_to_delete')
+        )
+      ).toHaveLength(0);
+      expect(console.warn).toHaveBeenCalledWith(
+        'Facebook did not add the captions to the video',
+        expect.objectContaining({ videoId: 'reel-1' })
+      );
+    });
+
+    it('waits for a Page video to be processed before its captions', async () => {
+      const pending = mockMeta(mp4(95));
+
+      const [response] = await new FacebookProvider().postPending(
+        'page-1',
+        'token',
+        details({ captions: SRT, captions_language: 'tr_TR' }),
+        { internalId: 'page-1' } as any
+      );
+
+      expect(response.status).toBe('pending');
+      expect(response.pendingData).toMatchObject({
+        postType: 'video',
+        videoId: 'video-9',
+        madeWithAi: false,
+      });
+      expect(
+        pending.filter((c) => c.url.pathname.endsWith('/captions'))
+      ).toHaveLength(0);
+
+      const calls = mockMeta(mp4(95));
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      const ready = calls.findIndex(
+        (c) => c.url.pathname === '/v25.0/video-9' && c.method === 'GET'
+      );
+      expect(ready).toBeGreaterThan(-1);
+      expect(calls.indexOf(uploads(calls)[0])).toBeGreaterThan(ready);
+      expect(calls.some((c) => c.url.pathname === '/v27.0/page-1_post-9')).toBe(
+        false
+      );
+      expect(result).toMatchObject({
+        status: 'success',
+        postId: 'video-9',
+      });
+    });
+
+    it('keeps the AI label of a Page video that was already waiting', async () => {
+      const calls = mockMeta(undefined);
+
+      await new FacebookProvider().finalizePost(
+        'token',
+        { postType: 'video', videoId: 'video-9' } as any,
+        { internalId: 'page-1' } as any
+      );
+
+      expect(calls.some((c) => c.url.pathname === '/v27.0/page-1_post-9')).toBe(
+        true
+      );
+    });
+
+    it('reports the captions of a Page video that was not processed in time', async () => {
+      const calls = mockMeta(undefined, {
+        videoStatus: () =>
+          new Response(
+            JSON.stringify({ status: { video_status: 'processing' } }),
+            { status: 200 }
+          ),
+      });
+
+      const check = await new FacebookProvider().checkPostStatus(
+        'token',
+        {
+          postType: 'video',
+          videoId: 'video-9',
+          started: Date.now() - 60 * 60 * 1000,
+          madeWithAi: false,
+          captions: SRT,
+          captionsLanguage: 'tr_TR',
+        } as any,
+        { internalId: 'page-1' } as any
+      );
+
+      expect(check.status).toBe('completed');
+      expect(uploads(calls)).toHaveLength(0);
+      expect(console.warn).toHaveBeenCalledWith(
+        'Facebook did not add the captions to the video',
+        expect.objectContaining({ videoId: 'video-9' })
+      );
+      expect(console.warn).not.toHaveBeenCalledWith(
+        'Facebook did not add the AI generated label to the post',
+        expect.anything()
+      );
     });
 
     it('does not upload a second file for a language that has one', async () => {

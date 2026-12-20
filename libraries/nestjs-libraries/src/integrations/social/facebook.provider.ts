@@ -804,11 +804,14 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<PendingCheckResponse> {
     if (pendingData.postType === 'video') {
-      await this.markVideoAsAiGenerated(
-        integration.internalId,
-        pendingData.videoId,
-        accessToken
-      );
+      // videos that were already waiting carry no flag: all of them had the label
+      if (pendingData.madeWithAi !== false) {
+        await this.markVideoAsAiGenerated(
+          integration.internalId,
+          pendingData.videoId,
+          accessToken
+        );
+      }
 
       await this.setVideoCover(
         pendingData.videoId,
@@ -1034,7 +1037,13 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   // without the label.
   private async checkAiVideoStatus(
     accessToken: string,
-    pendingData: { videoId?: string; started?: number }
+    pendingData: {
+      videoId?: string;
+      started?: number;
+      madeWithAi?: boolean;
+      captions?: string;
+      captionsLanguage?: string;
+    }
   ): Promise<PendingCheckResponse> {
     const completed = {
       status: 'completed' as const,
@@ -1067,10 +1076,22 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
 
     if (Date.now() - pendingData.started > AI_VIDEO_WAIT) {
-      console.warn('Facebook did not add the AI generated label to the post', {
-        postId: pendingData.videoId,
-        message: 'The video was not ready in time',
-      });
+      if (pendingData.madeWithAi !== false) {
+        console.warn(
+          'Facebook did not add the AI generated label to the post',
+          {
+            postId: pendingData.videoId,
+            message: 'The video was not ready in time',
+          }
+        );
+      }
+      if (pendingData.captions) {
+        console.warn('Facebook did not add the captions to the video', {
+          videoId: pendingData.videoId,
+          language: pendingData.captionsLanguage,
+          message: 'The video was not ready in time',
+        });
+      }
       return completed;
     }
 
@@ -1175,6 +1196,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     const url = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/captions?access_token=${accessToken}`;
 
     let existing: { locale?: string; is_auto_generated?: boolean }[] = [];
+    let listed = false;
     try {
       ({ data: existing = [] } = await (
         await this.fetch(
@@ -1185,6 +1207,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           'read captions'
         )
       ).json());
+      listed = true;
     } catch (err) {
       // the upload below answers for itself when the list cannot be read
     }
@@ -1196,8 +1219,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       return 'exists';
     }
 
-    // Facebook refuses a file in a locale its automatic captions already use
-    if (sameLocale.length) {
+    const removeLocale = async () => {
       const remove = new FormData();
       remove.append('locales_to_delete', JSON.stringify([captions.language]));
       await this.fetch(
@@ -1209,24 +1231,51 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         },
         'remove automatic captions'
       );
+    };
+
+    const upload = async () => {
+      const form = new FormData();
+      form.append(
+        'captions_file',
+        new Blob([captions.srt], { type: 'application/x-subrip' }),
+        `captions.${captions.language}.srt`
+      );
+      form.append('default_locale', captions.language);
+      await this.fetch(
+        url,
+        {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
+        },
+        'upload captions'
+      );
+    };
+
+    // Facebook refuses a file in a locale its automatic captions already use
+    if (sameLocale.length) {
+      await removeLocale();
+      await upload();
+      return 'uploaded';
     }
 
-    const form = new FormData();
-    form.append(
-      'captions_file',
-      new Blob([captions.srt], { type: 'application/x-subrip' }),
-      `captions.${captions.language}.srt`
-    );
-    form.append('default_locale', captions.language);
-    await this.fetch(
-      url,
-      {
-        method: 'POST',
-        body: form,
-        signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
-      },
-      'upload captions'
-    );
+    try {
+      await upload();
+    } catch (err) {
+      // 482: the language is taken, automatic captions included; it is only
+      // cleared when the list was read and showed no uploaded file in it
+      const json = String((err as any)?.details?.[0]?.json || '');
+      if (
+        !listed ||
+        !(err instanceof BadBody) ||
+        !/"code":\s*482\b/.test(json)
+      ) {
+        throw err;
+      }
+
+      await removeLocale();
+      await upload();
+    }
 
     return 'uploaded';
   }
@@ -1480,7 +1529,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       finalUrl = 'https://www.facebook.com/reel/' + videoId;
       finalId = videoId;
 
-      if (this.assetBoolean(firstPost?.settings?.made_with_ai)) {
+      const madeWithAi = this.assetBoolean(firstPost?.settings?.made_with_ai);
+      const captions = this.captionsOf(firstPost.settings);
+      // the label and the captions only take once the video is processed
+      if (madeWithAi || captions.captions) {
         return [
           {
             id: firstPost.id,
@@ -1491,10 +1543,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               postType: 'video',
               videoId,
               started: Date.now(),
+              madeWithAi,
               ...(firstPost.media![0].thumbnail
                 ? { thumbnail: firstPost.media![0].thumbnail }
                 : {}),
-              ...this.captionsOf(firstPost.settings),
+              ...captions,
             },
           },
         ];
@@ -1503,11 +1556,6 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       await this.setVideoCover(
         videoId,
         firstPost.media![0].thumbnail,
-        accessToken
-      );
-      await this.setVideoCaptions(
-        videoId,
-        this.captionsOf(firstPost.settings),
         accessToken
       );
     } else {
