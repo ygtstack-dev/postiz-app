@@ -1389,5 +1389,15 @@
   "analytics_text_directions": "Yol tarifi",
   "analytics_text_other": "Diğer",
   "analytics_curve_position": "Videonun {{value}} noktası",
-  "analytics_curve_end": "Sonda {{value}}"
+  "analytics_curve_end": "Sonda {{value}}",
+  "media_cleanup": "Medya temizliği",
+  "media_cleanup_enabled": "Yayımlanan gönderilerin dosyalarını sil",
+  "media_cleanup_description": "Günde bir kez, aşağıdaki gün sayısı kadar önce yayımlanmış gönderilerin dosyaları sunucudan silinir ve medya kütüphanesinden kaldırılır. Hiçbir gönderinin kullanmadığı dosyalar ile sırada, hatalı ya da taslak bir gönderinin, bir setin veya bir imzanın hâlâ kullandığı dosyalar korunur.",
+  "media_cleanup_days": "Yayından sonra geçecek gün",
+  "media_cleanup_preview": "Şimdi çalışsa: {{files}} dosya, {{size}}",
+  "media_cleanup_last_run": "Son çalışma {{date}}: {{files}} dosya silindi, {{size}} yer açıldı",
+  "media_cleanup_never_ran": "Henüz çalışmadı",
+  "media_cleanup_total": "Toplam açılan yer: {{size}}",
+  "media_cleanup_save_failed": "Medya temizliği kaydedilemedi",
+  "media_cleanup_days_invalid": "1 ile 365 arasında bir gün sayısı girin"
 }

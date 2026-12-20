@@ -1391,5 +1391,15 @@
   "analytics_text_directions": "Directions",
   "analytics_text_other": "Other",
   "analytics_curve_position": "{{value}} of the video",
-  "analytics_curve_end": "{{value}} at the end"
+  "analytics_curve_end": "{{value}} at the end",
+  "media_cleanup": "Media Cleanup",
+  "media_cleanup_enabled": "Delete the files of published posts",
+  "media_cleanup_description": "Once a day, the files of posts published the days below ago are deleted from the server and removed from the media library. Files no post uses, and files a scheduled, failed or draft post, a set or a signature still uses, are kept.",
+  "media_cleanup_days": "Days after publishing",
+  "media_cleanup_preview": "If it ran now: {{files}} files, {{size}}",
+  "media_cleanup_last_run": "Last run {{date}}: {{files}} files deleted, {{size}} freed",
+  "media_cleanup_never_ran": "It has not run yet",
+  "media_cleanup_total": "Freed in total: {{size}}",
+  "media_cleanup_save_failed": "Could not save the media cleanup",
+  "media_cleanup_days_invalid": "Enter a number of days between 1 and 365"
 }
