@@ -1,0 +1,310 @@
+import 'reflect-metadata';
+import { INestApplication, Module, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PublicApiModule } from '@gitroom/backend/public-api/public.api.module';
+import { PublicIntegrationsController } from '@gitroom/backend/public-api/routes/v1/public.integrations.controller';
+import { PublicAuthMiddleware } from '@gitroom/backend/services/auth/public.auth.middleware';
+import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
+import { SetsRepository } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.repository';
+import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
+import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
+import { OAuthService } from '@gitroom/nestjs-libraries/database/prisma/oauth/oauth.service';
+import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
+import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
+import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
+import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
+import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
+import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
+import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
+import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/posts/posts.service',
+  () => ({ PostsService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service',
+  () => ({ OrganizationService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/oauth/oauth.service',
+  () => ({ OAuthService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service',
+  () => ({ IntegrationService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/media/media.service',
+  () => ({ MediaService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service',
+  () => ({ NotificationService: class {} })
+);
+jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
+  IntegrationManager: class {},
+  socialIntegrationList: [],
+}));
+jest.mock(
+  '@gitroom/nestjs-libraries/integrations/refresh.integration.service',
+  () => ({ RefreshIntegrationService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/users/users.service',
+  () => ({ UsersService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service',
+  () => ({ AdminStatsService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service',
+  () => ({ ClippingService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service',
+  () => ({ SubscriptionService: class {} })
+);
+jest.mock('@gitroom/nestjs-libraries/upload/multer.stream.engine', () => ({
+  streamUploadOptions: () => ({}),
+}));
+jest.mock('@gitroom/nestjs-libraries/upload/upload.module', () => {
+  const { Module } = jest.requireActual('@nestjs/common');
+  @Module({})
+  class UploadModule {}
+  return { UploadModule };
+});
+jest.mock('@gitroom/nestjs-libraries/chat/validation.schemas.helper', () => ({
+  getValidationSchemas: jest.fn(),
+}));
+jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
+  ioRedis: {},
+}));
+jest.mock('@gitroom/backend/services/auth/auth.service', () => ({
+  AuthService: class {},
+}));
+jest.mock('@gitroom/nestjs-libraries/services/stripe.service', () => ({
+  StripeService: class {},
+}));
+jest.mock('@gitroom/nestjs-libraries/openai/openai.service', () => ({
+  OpenaiService: class {},
+}));
+jest.mock('@gitroom/nestjs-libraries/openai/extract.content.service', () => ({
+  ExtractContentService: class {},
+}));
+jest.mock('@gitroom/nestjs-libraries/services/codes.service', () => ({
+  CodesService: class {},
+}));
+jest.mock(
+  '@gitroom/backend/services/auth/permissions/permissions.service',
+  () => ({ PermissionsService: class {} })
+);
+jest.mock(
+  '@gitroom/backend/services/auth/permissions/permissions.guard',
+  () => ({ PoliciesGuard: class {} })
+);
+
+const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
+
+describe('Public API sets and captions', () => {
+  let app: INestApplication;
+  let base: string;
+  let stored: {
+    id: string;
+    organizationId: string;
+    name: string;
+    content: string;
+  }[];
+  const uploadCaptions = jest.fn();
+
+  beforeEach(async () => {
+    stored = [
+      {
+        id: 'set-a',
+        organizationId: 'org-a',
+        name: 'Karadeniz',
+        content: '{}',
+      },
+      { id: 'set-b', organizationId: 'org-b', name: 'Asya', content: '{}' },
+    ];
+    uploadCaptions.mockReset().mockResolvedValue({ result: true });
+
+    // the sets of both organizations, filtered the way Prisma filters them
+    const matches = (where: any) => (set: any) =>
+      Object.entries(where).every(([field, value]) => set[field] === value);
+    const sets = {
+      findMany: jest.fn(async ({ where }: any) =>
+        stored.filter(matches(where))
+      ),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        const before = stored.length;
+        stored = stored.filter((set) => !matches(where)(set));
+        return { count: before - stored.length };
+      }),
+      upsert: jest.fn(async ({ where, create, update }: any) => {
+        const found = stored.find(matches(where));
+        if (found) {
+          Object.assign(found, update);
+          return found;
+        }
+        stored.push(create);
+        return create;
+      }),
+    };
+
+    // the real module's middleware wiring, with its controller and our fakes
+    @Module({
+      imports: [],
+      exports: [],
+      controllers: [PublicIntegrationsController],
+      providers: [
+        PublicAuthMiddleware,
+        {
+          provide: SetsService,
+          useValue: new SetsService(
+            new SetsRepository({ model: { sets } } as any)
+          ),
+        },
+        { provide: PostsService, useValue: { uploadCaptions } },
+        {
+          provide: OrganizationService,
+          useValue: {
+            getOrgByApiKey: async (key: string) =>
+              key === 'key-a' ? { id: 'org-a' } : undefined,
+          },
+        },
+        ...[
+          OAuthService,
+          IntegrationService,
+          MediaService,
+          NotificationService,
+          IntegrationManager,
+          RefreshIntegrationService,
+          UsersService,
+          AdminStatsService,
+          ClippingService,
+          SubscriptionService,
+        ].map((provide) => ({ provide, useValue: {} })),
+      ],
+    })
+    class TestModule extends PublicApiModule {}
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [TestModule],
+    }).compile();
+    app = moduleRef.createNestApplication({ logger: false });
+    app.useGlobalPipes(new ValidationPipe({ transform: true }));
+    await app.listen(0);
+    base = `${await app.getUrl()}/public/v1`.replace('[::1]', 'localhost');
+  });
+
+  afterEach(async () => {
+    await app?.close();
+  });
+
+  const call = (path: string, init: RequestInit = {}, key?: string) =>
+    fetch(`${base}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(key ? { Authorization: key } : {}),
+      },
+    });
+
+  it('answers 401 to every set and captions call without an API key', async () => {
+    const responses = await Promise.all([
+      call('/sets'),
+      call('/sets', { method: 'POST', body: '{"name":"x","content":"{}"}' }),
+      call('/sets/set-a', { method: 'DELETE' }),
+      call('/posts/post-1/captions', {
+        method: 'POST',
+        body: JSON.stringify({ captions: SRT }),
+      }),
+    ]);
+
+    expect(responses.map((res) => res.status)).toEqual([401, 401, 401, 401]);
+    expect(stored).toHaveLength(2);
+    expect(uploadCaptions).not.toHaveBeenCalled();
+  });
+
+  it('lists only the sets of the organization of the key', async () => {
+    const res = await call('/sets', {}, 'key-a');
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).map((set: any) => set.id)).toEqual(['set-a']);
+  });
+
+  it('saves a set without its captions file and updates it by id', async () => {
+    const created = await call(
+      '/sets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Hikâye kartı',
+          content: JSON.stringify({
+            posts: [{ settings: { captions: SRT, captions_language: 'tr' } }],
+          }),
+        }),
+      },
+      'key-a'
+    );
+    const { id } = await created.json();
+    const content = JSON.parse(stored.find((set) => set.id === id)!.content);
+    expect(content.posts[0].settings).toEqual({ captions_language: 'tr' });
+
+    const updated = await call(
+      '/sets',
+      {
+        method: 'POST',
+        body: JSON.stringify({ id, name: 'Hikâye', content: '{}' }),
+      },
+      'key-a'
+    );
+
+    expect([created.status, updated.status]).toEqual([201, 201]);
+    const saved = stored.filter((set) => set.organizationId === 'org-a');
+    expect(saved.map((set) => set.name)).toEqual(['Karadeniz', 'Hikâye']);
+    expect(stored.find((set) => set.id === id)?.organizationId).toBe('org-a');
+  });
+
+  it('deletes a set of the organization of the key', async () => {
+    const res = await call('/sets/set-a', { method: 'DELETE' }, 'key-a');
+
+    expect(res.status).toBe(200);
+    expect(stored.map((set) => set.id)).toEqual(['set-b']);
+  });
+
+  it('cannot delete a set of another organization', async () => {
+    const res = await call('/sets/set-b', { method: 'DELETE' }, 'key-a');
+
+    expect(res.status).toBe(404);
+    expect(stored.map((set) => set.id)).toEqual(['set-a', 'set-b']);
+  });
+
+  it('uploads captions to a post of the organization of the key', async () => {
+    const res = await call(
+      '/posts/post-1/captions',
+      { method: 'POST', body: JSON.stringify({ captions: SRT }) },
+      'key-a'
+    );
+
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ result: true });
+    expect(uploadCaptions).toHaveBeenCalledWith('org-a', 'post-1', {
+      captions: SRT,
+    });
+  });
+
+  it('refuses captions without SRT timings', async () => {
+    const res = await call(
+      '/posts/post-1/captions',
+      { method: 'POST', body: JSON.stringify({ captions: 'Merhaba' }) },
+      'key-a'
+    );
+
+    expect(res.status).toBe(400);
+    expect(uploadCaptions).not.toHaveBeenCalled();
+  });
+});

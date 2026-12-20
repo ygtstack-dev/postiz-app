@@ -29,6 +29,9 @@ import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto'
 import { ChangePostStatusDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.status.dto';
 import { UpdatePostSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.settings.dto';
 import { UpdatePostAttachmentsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.attachments.dto';
+import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
+import { SetsDto } from '@gitroom/nestjs-libraries/dtos/sets/sets.dto';
+import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
 import {
   AuthorizationActions,
   Sections,
@@ -76,7 +79,8 @@ export class PublicIntegrationsController {
     private _adminStatsService: AdminStatsService,
     private _organizationService: OrganizationService,
     private _clippingService: ClippingService,
-    private _subscriptionService: SubscriptionService
+    private _subscriptionService: SubscriptionService,
+    private _setsService: SetsService
   ) {}
 
   @Post('/upload')
@@ -252,6 +256,16 @@ export class PublicIntegrationsController {
     return this._postsService.deletePost(org.id, group);
   }
 
+  @Post('/posts/:id/captions')
+  uploadCaptions(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: UploadCaptionsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.uploadCaptions(org.id, id, body);
+  }
+
   @Get('/is-connected')
   async getActiveIntegrations(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
@@ -318,6 +332,24 @@ export class PublicIntegrationsController {
         name: customer.name,
       })
     );
+  }
+
+  @Get('/sets')
+  listSets(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._setsService.getSets(org.id);
+  }
+
+  @Post('/sets')
+  saveSet(@GetOrgFromRequest() org: Organization, @Body() body: SetsDto) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._setsService.createSet(org.id, body);
+  }
+
+  @Delete('/sets/:id')
+  deleteSet(@GetOrgFromRequest() org: Organization, @Param('id') id: string) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._setsService.deleteSet(org.id, id);
   }
 
   @Get('/integrations')
