@@ -27,7 +27,7 @@ export class SetsRepository {
   }
 
   deleteSet(orgId: string, id: string) {
-    return this._sets.model.sets.delete({
+    return this._sets.model.sets.deleteMany({
       where: {
         id,
         organizationId: orgId,

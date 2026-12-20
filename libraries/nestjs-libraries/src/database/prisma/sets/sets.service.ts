@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { SetsRepository } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.repository';
 import { SetsDto } from '@gitroom/nestjs-libraries/dtos/sets/sets.dto';
 
@@ -48,7 +48,15 @@ export class SetsService {
     }
   }
 
-  deleteSet(orgId: string, id: string) {
-    return this._setsRepository.deleteSet(orgId, id);
+  // only a set of the organization is deleted, any other id is not found
+  async deleteSet(orgId: string, id: string) {
+    const { count } = await this._setsRepository.deleteSet(orgId, id);
+    if (!count) {
+      throw new HttpException(
+        { code: 'set_not_found', message: 'Set not found' },
+        404
+      );
+    }
+    return { id };
   }
 } 

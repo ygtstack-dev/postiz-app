@@ -1,4 +1,6 @@
+import { HttpException } from '@nestjs/common';
 import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
+import { SetsRepository } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.repository';
 
 describe('SetsService', () => {
   const srt = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
@@ -113,5 +115,42 @@ describe('SetsService', () => {
       without(youtube, 'captions')
     );
     expect(second.content).toBe('not json');
+  });
+});
+
+describe('SetsService.deleteSet', () => {
+  const setup = (count: number) => {
+    const deleteMany = jest.fn().mockResolvedValue({ count });
+    const service = new SetsService(
+      new SetsRepository({ model: { sets: { deleteMany } } } as any)
+    );
+    return { service, deleteMany };
+  };
+
+  it('deletes a set of the organization', async () => {
+    const { service, deleteMany } = setup(1);
+
+    expect(await service.deleteSet('org-1', 'set-1')).toEqual({ id: 'set-1' });
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { id: 'set-1', organizationId: 'org-1' },
+    });
+  });
+
+  it('cannot delete a set of another organization', async () => {
+    const { service, deleteMany } = setup(0);
+
+    const err: any = await service
+      .deleteSet('org-1', 'set-of-org-2')
+      .catch((e) => e);
+
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: { id: 'set-of-org-2', organizationId: 'org-1' },
+    });
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).toBe(404);
+    expect(err.getResponse()).toEqual({
+      code: 'set_not_found',
+      message: 'Set not found',
+    });
   });
 });
