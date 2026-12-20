@@ -196,6 +196,24 @@ describe('YoutubeProvider', () => {
       });
     });
 
+    it('turns embedding off when it is turned off', async () => {
+      const calls = mockGoogle();
+
+      await publish({ embeddable: false });
+
+      expect(sessionRequest(calls).body.status.embeddable).toBe(false);
+    });
+
+    it('leaves embedding to YouTube when it is not set', async () => {
+      const calls = mockGoogle();
+
+      await publish({});
+
+      expect(sessionRequest(calls).body.status).not.toHaveProperty(
+        'embeddable'
+      );
+    });
+
     it('notifies subscribers unless it is turned off', async () => {
       const defaults = mockGoogle();
       await publish({});

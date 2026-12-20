@@ -170,6 +170,14 @@ export class YoutubeSettingsDto {
   hasPaidProductPlacement?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  @JSONSchema({
+    description:
+      'Allows the video to be embedded on other websites. Left to YouTube (allowed) when empty',
+  })
+  embeddable?: boolean;
+
+  @IsOptional()
   @IsString()
   @JSONSchema({
     description:

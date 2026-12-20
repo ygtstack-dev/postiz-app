@@ -907,6 +907,10 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
             ...(this.assetBoolean(settings.made_with_ai)
               ? { containsSyntheticMedia: true }
               : {}),
+            ...(settings?.embeddable === undefined ||
+            settings?.embeddable === null
+              ? {}
+              : { embeddable: this.assetBoolean(settings.embeddable) }),
           },
           paidProductPlacementDetails: {
             hasPaidProductPlacement: this.assetBoolean(

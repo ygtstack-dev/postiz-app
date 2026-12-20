@@ -160,6 +160,12 @@ const YoutubeSettings: FC = () => {
             value: false,
           })}
         />
+        <Checkbox
+          label={t('youtube_embeddable', 'Allow embedding')}
+          {...register('embeddable', {
+            value: true,
+          })}
+        />
       </div>
       <div className="mt-[18px]">
         <Checkbox
