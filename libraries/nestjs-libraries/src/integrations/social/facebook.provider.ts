@@ -1839,16 +1839,19 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         const value = metric.values?.[0]?.value;
         if (value === undefined) continue;
 
+        let key = '';
         let label = '';
         let total = '';
         let breakdowns: AnalyticsBreakdown[] = [];
 
         switch (metric.name) {
           case 'post_total_media_view_unique':
+            key = 'reach';
             label = 'Impressions';
             total = String(value);
             break;
           case 'post_clicks':
+            key = 'clicks';
             label = 'Clicks';
             total = String(value);
             break;
@@ -1858,6 +1861,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               const totalClicks = Object.values(
                 value as Record<string, number>
               ).reduce((sum: number, v: number) => sum + v, 0);
+              key = 'clicks_by_type';
               label = 'Clicks by Type';
               total = String(totalClicks);
               breakdowns = this.toBreakdown('Click type', value, clickNames);
@@ -1869,6 +1873,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               const totalReactions = Object.values(
                 value as Record<string, number>
               ).reduce((sum: number, v: number) => sum + v, 0);
+              key = 'reactions';
               label = 'Reactions';
               total = String(totalReactions);
               breakdowns = this.toBreakdown('Reaction', value, reactionNames);
@@ -1878,6 +1883,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
         if (label) {
           result.push({
+            key,
             label,
             percentageChange: 0,
             ...(breakdowns.length ? { breakdowns } : {}),
@@ -1918,11 +1924,20 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       //   - post_video_social_actions: comments/shares object, keyed by type
       // Use plain fetch (not this.fetch) so a `(#100) nonexisting field` / story
       // response doesn't throw an ApplicationFailure — we want a quiet `[]` instead.
-      const { data, error } = await (
-        await fetch(
+      // Without a metric list the edge answers with every metric the video
+      // has today: the watch time and retention ones are read from there, so
+      // a name Meta retires (as it did with the Reel reach) can't fail the
+      // metrics asked for by name
+      const [{ data, error }, { data: defaults }] = await Promise.all([
+        fetch(
           `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/video_insights?metric=total_video_views,total_video_reactions_by_type_total,fb_reels_total_plays,post_video_likes_by_reaction_type,post_video_social_actions&access_token=${accessToken}`
+        ).then((res) => res.json()),
+        fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/video_insights?access_token=${accessToken}`
         )
-      ).json();
+          .then((res) => res.json())
+          .catch(() => ({})),
+      ]);
 
       // Stories (and videos without this edge) come back with an error / no data —
       // return an empty result quietly rather than logging a scary error. But a
@@ -1930,35 +1945,80 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       // other error (bad metric name, token, permissions) means the fix is silently
       // returning empty when it shouldn't be, so surface it as a warning (not a throw,
       // not a scary error) so it's diagnosable without breaking the statistics page.
-      if (error || !data || data.length === 0) {
-        if (error && !/nonexisting field/i.test(error.message || '')) {
-          console.warn('Facebook video_insights returned an error:', {
-            videoId,
-            error,
-          });
-        }
-        return [];
+      if (error && !/nonexisting field/i.test(error.message || '')) {
+        console.warn('Facebook video_insights returned an error:', {
+          videoId,
+          error,
+        });
       }
 
       const result: AnalyticsData[] = [];
+      const asked = new Set((data || []).map((metric: any) => metric.name));
+      const metrics = [
+        ...(data || []),
+        ...(Array.isArray(defaults) ? defaults : []).filter(
+          (metric: any) => !asked.has(metric.name)
+        ),
+      ];
 
-      for (const metric of data) {
+      for (const metric of metrics) {
         const value = metric.values?.[0]?.value;
         if (value === undefined) continue;
 
+        let key = '';
         let label = '';
         let total = '';
         let breakdowns: AnalyticsBreakdown[] = [];
 
         switch (metric.name) {
           case 'total_video_views':
+            key = 'views';
             label = 'Views';
             total = String(value);
             break;
           case 'fb_reels_total_plays':
+            key = 'plays';
             label = 'Plays';
             total = String(value);
             break;
+          case 'blue_reels_play_count':
+            key = 'initial_plays';
+            label = 'Plays Without Replays';
+            total = String(value);
+            break;
+          case 'fb_reels_replay_count':
+            key = 'replays';
+            label = 'Replays';
+            total = String(value);
+            break;
+          // Watch times come in milliseconds
+          case 'post_video_avg_time_watched':
+          case 'total_video_avg_time_watched':
+            key = 'average_watch_time_seconds';
+            label = 'Average Seconds Watched';
+            total = String(Math.round(Number(value) / 100) / 10);
+            break;
+          case 'post_video_view_time':
+          case 'total_video_view_total_time':
+            key = 'watch_time_minutes';
+            label = 'Minutes Watched';
+            total = String(Math.round(Number(value) / 6000) / 10);
+            break;
+          case 'post_video_retention_graph':
+          case 'total_video_retention_graph': {
+            const curve = this.retentionCurve(value);
+            if (curve.length && !result.some((p) => p.curve)) {
+              result.push({
+                key: 'audience_retention',
+                label: 'Audience Retention',
+                percentageChange: 0,
+                ratio: true,
+                data: [],
+                curve,
+              });
+            }
+            break;
+          }
           case 'total_video_reactions_by_type_total':
           case 'post_video_likes_by_reaction_type':
             // This returns an object with reaction types
@@ -1966,6 +2026,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               const totalReactions = Object.values(
                 value as Record<string, number>
               ).reduce((sum: number, v: number) => sum + v, 0);
+              key = 'reactions';
               label = 'Reactions';
               total = String(totalReactions);
               breakdowns = this.toBreakdown('Reaction', value, reactionNames);
@@ -1977,6 +2038,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
               const totalActions = Object.values(
                 value as Record<string, number>
               ).reduce((sum: number, v: number) => sum + v, 0);
+              key = 'engagement';
               label = 'Engagement';
               total = String(totalActions);
               breakdowns = this.toBreakdown('Action', value);
@@ -1984,13 +2046,34 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             break;
         }
 
-        if (label) {
+        if (label && !result.some((p) => p.key === key)) {
           result.push({
+            key,
             label,
             percentageChange: 0,
             ...(breakdowns.length ? { breakdowns } : {}),
             data: [{ total, date: today }],
           });
+        }
+
+        // the comments and shares of the engagement, each on its own too
+        if (metric.name === 'post_video_social_actions' && value) {
+          for (const [action, actionKey, actionLabel] of [
+            ['comment', 'comments', 'Comments'],
+            ['share', 'shares', 'Shares'],
+          ]) {
+            const count = Object.entries(value).find(
+              ([name]) => name.toLowerCase() === action
+            )?.[1];
+            if (count !== undefined) {
+              result.push({
+                key: actionKey,
+                label: actionLabel,
+                percentageChange: 0,
+                data: [{ total: String(count), date: today }],
+              });
+            }
+          }
         }
       }
 
@@ -1999,6 +2082,25 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       console.error('Error fetching Facebook video post analytics:', err);
       return [];
     }
+  }
+
+  // The retention graph is the share of the viewers still watching at each
+  // segment of the video, keyed by the segment; Meta sends 0-1 shares or
+  // percentages, both become 0-1 here
+  private retentionCurve(value: any) {
+    const points = Object.entries(value || {})
+      .map(([segment, share]) => [Number(segment), Number(share)])
+      .filter(
+        ([segment, share]) => Number.isFinite(segment) && Number.isFinite(share)
+      )
+      .sort((a, b) => a[0] - b[0]);
+    const last = points[points.length - 1]?.[0] || 0;
+    const percentages = points.some(([, share]) => share > 1.5);
+
+    return points.map(([segment, share]) => ({
+      position: last ? segment / last : 0,
+      value: percentages ? share / 100 : share,
+    }));
   }
 
   // Meta automation helpers, shared with the Instagram providers

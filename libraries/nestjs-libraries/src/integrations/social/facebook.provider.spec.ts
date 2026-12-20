@@ -1138,3 +1138,206 @@ describe('FacebookProvider stories', () => {
     expect(result.releaseURL).toBe('https://www.facebook.com/stories/story-2');
   });
 });
+
+describe('FacebookProvider video analytics', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const insight = (name: string, value: any) => ({
+    name,
+    period: 'lifetime',
+    values: [{ value }],
+  });
+
+  const mockInsights = (
+    asked: any[],
+    defaults: () => Response = () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            insight('blue_reels_play_count', 100),
+            insight('fb_reels_replay_count', 24),
+            insight('fb_reels_total_plays', 999),
+            insight('post_video_avg_time_watched', 4600),
+            insight('post_video_view_time', 552000),
+            insight('post_video_retention_graph', { 0: 1, 1: 0.8, 2: 0.5 }),
+          ],
+        }),
+        { status: 200 }
+      )
+  ) => {
+    const calls: URL[] = [];
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      if (url.pathname === '/v25.0/reel-1/video_insights') {
+        return url.searchParams.has('metric')
+          ? new Response(JSON.stringify({ data: asked }), { status: 200 })
+          : defaults();
+      }
+      throw new Error(`Unexpected request ${url.href}`);
+    }) as any;
+    return calls;
+  };
+
+  const reelInsights = [
+    insight('fb_reels_total_plays', 124),
+    insight('post_video_likes_by_reaction_type', { like: 3, love: 1 }),
+    insight('post_video_social_actions', { COMMENT: 2, SHARE: 5 }),
+  ];
+
+  const load = () =>
+    new FacebookProvider().postAnalytics('page-1', 'token', 'reel-1', 7);
+
+  const totals = (metrics: any[]) =>
+    Object.fromEntries(
+      metrics
+        .filter((metric) => !metric.curve)
+        .map((metric) => [metric.key, metric.data[0].total])
+    );
+
+  it('reads the plays, watch time, comments and shares of a Reel', async () => {
+    mockInsights(reelInsights);
+
+    expect(totals(await load())).toEqual({
+      plays: '124',
+      reactions: '4',
+      engagement: '7',
+      comments: '2',
+      shares: '5',
+      initial_plays: '100',
+      replays: '24',
+      average_watch_time_seconds: '4.6',
+      watch_time_minutes: '9.2',
+    });
+  });
+
+  it('draws the retention of a Reel along the video', async () => {
+    mockInsights(reelInsights);
+
+    const retention = (await load()).find(
+      (metric) => metric.key === 'audience_retention'
+    );
+
+    expect(retention?.ratio).toBe(true);
+    expect(retention?.data).toEqual([]);
+    expect(retention?.curve).toEqual([
+      { position: 0, value: 1 },
+      { position: 0.5, value: 0.8 },
+      { position: 1, value: 0.5 },
+    ]);
+  });
+
+  it('reads the watch time and retention of a Page video', async () => {
+    mockInsights(
+      [insight('total_video_views', 80)],
+      () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              insight('total_video_views', 80),
+              insight('total_video_avg_time_watched', 30000),
+              insight('total_video_view_total_time', 2400000),
+              insight('total_video_retention_graph', { 0: 100, 1: 60 }),
+            ],
+          }),
+          { status: 200 }
+        )
+    );
+
+    const metrics = await load();
+
+    expect(totals(metrics)).toEqual({
+      views: '80',
+      average_watch_time_seconds: '30',
+      watch_time_minutes: '40',
+    });
+    expect(
+      metrics.find((metric) => metric.key === 'audience_retention')?.curve
+    ).toEqual([
+      { position: 0, value: 1 },
+      { position: 1, value: 0.6 },
+    ]);
+  });
+
+  it('keeps the plays and reactions when the other metrics cannot be read', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockInsights(
+      reelInsights,
+      () =>
+        new Response(
+          JSON.stringify({ error: { message: 'Unsupported', code: 100 } }),
+          { status: 400 }
+        )
+    );
+
+    expect(Object.keys(totals(await load()))).toEqual([
+      'plays',
+      'reactions',
+      'engagement',
+      'comments',
+      'shares',
+    ]);
+  });
+
+  it('never asks for the Reel reach Meta took away', async () => {
+    const calls = mockInsights(reelInsights);
+
+    await load();
+
+    expect(
+      calls.some((url) =>
+        (url.searchParams.get('metric') || '').includes('impressions')
+      )
+    ).toBe(false);
+  });
+});
+
+describe('FacebookProvider post analytics keys', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('names every metric of a feed post for machines', async () => {
+    global.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              { name: 'post_total_media_view_unique', values: [{ value: 50 }] },
+              { name: 'post_clicks', values: [{ value: 7 }] },
+              {
+                name: 'post_clicks_by_type',
+                values: [{ value: { 'link clicks': 3 } }],
+              },
+              {
+                name: 'post_reactions_by_type_total',
+                values: [{ value: { like: 2 } }],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+    ) as any;
+
+    const metrics = await new FacebookProvider().postAnalytics(
+      'page-1',
+      'token',
+      'page-1_post-1',
+      7
+    );
+
+    expect(metrics.map((metric) => metric.key)).toEqual([
+      'reach',
+      'clicks',
+      'clicks_by_type',
+      'reactions',
+    ]);
+  });
+});
