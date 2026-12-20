@@ -35,6 +35,17 @@ export class SetsRepository {
     });
   }
 
+  getSetOrganization(id: string) {
+    return this._sets.model.sets.findUnique({
+      where: {
+        id,
+      },
+      select: {
+        organizationId: true,
+      },
+    });
+  }
+
   async createSet(orgId: string, body: SetsDto) {
     const { id } = await this._sets.model.sets.upsert({
       where: {

@@ -17,7 +17,18 @@ export class SetsService {
     }));
   }
 
-  createSet(orgId: string, body: SetsDto) {
+  // an id is the set to update; the set of another organization is not
+  // found, an id no set has yet makes a new one
+  async createSet(orgId: string, body: SetsDto) {
+    const owner = body.id
+      ? await this._setsRepository.getSetOrganization(body.id)
+      : null;
+    if (owner && owner.organizationId !== orgId) {
+      throw new HttpException(
+        { code: 'set_not_found', message: 'Set not found' },
+        404
+      );
+    }
     return this._setsRepository.createSet(orgId, {
       ...body,
       content: this.withoutCaptionFiles(body.content),

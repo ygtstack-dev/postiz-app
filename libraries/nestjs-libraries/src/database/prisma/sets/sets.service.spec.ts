@@ -154,3 +154,46 @@ describe('SetsService.deleteSet', () => {
     });
   });
 });
+
+describe('SetsService.createSet with an id', () => {
+  const setup = (owner?: string) => {
+    const upsert = jest.fn().mockResolvedValue({ id: 'set-1' });
+    const findUnique = jest
+      .fn()
+      .mockResolvedValue(owner ? { organizationId: owner } : null);
+    const service = new SetsService(
+      new SetsRepository({ model: { sets: { upsert, findUnique } } } as any)
+    );
+    return { service, upsert };
+  };
+  const body = { id: 'set-1', name: 'Bölüm', content: '{}' };
+
+  it('updates a set of the organization', async () => {
+    const { service, upsert } = setup('org-1');
+
+    expect(await service.createSet('org-1', body)).toEqual({ id: 'set-1' });
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates a set with an id no set has yet', async () => {
+    const { service, upsert } = setup();
+
+    await service.createSet('org-1', body);
+
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 404 to the id of a set of another organization', async () => {
+    const { service, upsert } = setup('org-2');
+
+    const err: any = await service.createSet('org-1', body).catch((e) => e);
+
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).toBe(404);
+    expect(err.getResponse()).toEqual({
+      code: 'set_not_found',
+      message: 'Set not found',
+    });
+    expect(upsert).not.toHaveBeenCalled();
+  });
+});

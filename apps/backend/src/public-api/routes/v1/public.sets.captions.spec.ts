@@ -135,6 +135,9 @@ describe('Public API sets and captions', () => {
     const matches = (where: any) => (set: any) =>
       Object.entries(where).every(([field, value]) => set[field] === value);
     const sets = {
+      findUnique: jest.fn(
+        async ({ where }: any) => stored.find(matches(where)) || null
+      ),
       findMany: jest.fn(async ({ where }: any) =>
         stored.filter(matches(where))
       ),
@@ -267,6 +270,22 @@ describe('Public API sets and captions', () => {
     const saved = stored.filter((set) => set.organizationId === 'org-a');
     expect(saved.map((set) => set.name)).toEqual(['Karadeniz', 'Hikâye']);
     expect(stored.find((set) => set.id === id)?.organizationId).toBe('org-a');
+  });
+
+  it('cannot overwrite a set of another organization', async () => {
+    const res = await call(
+      '/sets',
+      {
+        method: 'POST',
+        body: JSON.stringify({ id: 'set-b', name: 'Ele geçir', content: '{}' }),
+      },
+      'key-a'
+    );
+
+    expect(res.status).toBe(404);
+    expect(stored.filter((set) => set.id === 'set-b')).toEqual([
+      expect.objectContaining({ organizationId: 'org-b', name: 'Asya' }),
+    ]);
   });
 
   it('deletes a set of the organization of the key', async () => {
