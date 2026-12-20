@@ -1418,7 +1418,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      const { client, youtube } = clientAndYoutube();
+      const { client, youtube, youtubeAnalytics } = clientAndYoutube();
       client.setCredentials({ access_token: accessToken });
       const youtubeClient = youtube(client);
 
@@ -1439,6 +1439,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       if (stats.viewCount !== undefined) {
         result.push({
+          key: 'views',
           label: 'Views',
           percentageChange: 0,
           data: [{ total: String(stats.viewCount), date: today }],
@@ -1447,6 +1448,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       if (stats.likeCount !== undefined) {
         result.push({
+          key: 'likes',
           label: 'Likes',
           percentageChange: 0,
           data: [{ total: String(stats.likeCount), date: today }],
@@ -1455,6 +1457,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       if (stats.commentCount !== undefined) {
         result.push({
+          key: 'comments',
           label: 'Comments',
           percentageChange: 0,
           data: [{ total: String(stats.commentCount), date: today }],
@@ -1463,10 +1466,115 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       if (stats.favoriteCount !== undefined) {
         result.push({
+          key: 'favorites',
           label: 'Favorites',
           percentageChange: 0,
           data: [{ total: String(stats.favoriteCount), date: today }],
         });
+      }
+
+      // The rest comes from the Analytics API over the whole life of the
+      // video; a day earlier too, its dates are not UTC ones
+      const startDate = dayjs(video.snippet?.publishedAt || undefined)
+        .subtract(1, 'day')
+        .format('YYYY-MM-DD');
+      const analytics = youtubeAnalytics(client);
+      const report = async (dimensions: string, metrics: string) => {
+        try {
+          const { data } = await analytics.reports.query({
+            ids: 'channel==MINE',
+            startDate,
+            endDate: today,
+            metrics,
+            filters: `video==${postId}`,
+            ...(dimensions ? { dimensions } : {}),
+          });
+          const columns = (data?.columnHeaders || []).map((p) => p.name!);
+          return (data?.rows || []).map((row) =>
+            columns.reduce(
+              (acc, name, index) => ({ ...acc, [name]: row[index] }),
+              {} as Record<string, any>
+            )
+          );
+        } catch (err: any) {
+          // a report YouTube refuses leaves the video statistics above
+          console.warn(
+            'YouTube Analytics report failed:',
+            err?.response?.status || '',
+            err?.message || ''
+          );
+          return [];
+        }
+      };
+
+      const [[totals], retention, subscription] = await Promise.all([
+        report(
+          '',
+          'engagedViews,shares,averageViewDuration,averageViewPercentage,estimatedMinutesWatched,subscribersGained'
+        ),
+        report('elapsedVideoTimeRatio', 'audienceWatchRatio'),
+        report('subscribedStatus', 'views'),
+      ]);
+
+      for (const [name, key, label] of [
+        ['engagedViews', 'engaged_views', 'Engaged Views'],
+        ['shares', 'shares', 'Shares'],
+        [
+          'averageViewDuration',
+          'average_watch_time_seconds',
+          'Average Seconds Watched',
+        ],
+        [
+          'averageViewPercentage',
+          'average_view_percentage',
+          'Average Percentage Viewed',
+        ],
+        ['estimatedMinutesWatched', 'watch_time_minutes', 'Minutes Watched'],
+        ['subscribersGained', 'subscribers_gained', 'Subscribers Gained'],
+      ]) {
+        if (totals?.[name] === undefined) {
+          continue;
+        }
+        result.push({
+          key,
+          label,
+          percentageChange: 0,
+          ...(key === 'average_view_percentage' ? { average: true } : {}),
+          data: [{ total: String(totals[name]), date: today }],
+        });
+      }
+
+      // audienceWatchRatio can pass 1 where a part is watched again
+      if (retention.length) {
+        result.push({
+          key: 'audience_retention',
+          label: 'Audience Retention',
+          percentageChange: 0,
+          ratio: true,
+          data: [],
+          curve: retention.map((row) => ({
+            position: Number(row.elapsedVideoTimeRatio),
+            value: Number(row.audienceWatchRatio),
+          })),
+        });
+      }
+
+      const views = result.find((metric) => metric.key === 'views');
+      if (views && subscription.length) {
+        const viewsOf = (status: string) =>
+          String(
+            subscription.find((row) => row.subscribedStatus === status)
+              ?.views || 0
+          );
+        views.breakdowns = [
+          {
+            label: 'Subscription',
+            values: [
+              { label: 'Subscribers', total: viewsOf('SUBSCRIBED') },
+              { label: 'Not subscribed', total: viewsOf('UNSUBSCRIBED') },
+            ],
+          },
+        ];
       }
 
       return result;

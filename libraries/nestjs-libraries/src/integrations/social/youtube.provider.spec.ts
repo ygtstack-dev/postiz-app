@@ -530,3 +530,175 @@ describe('YoutubeProvider', () => {
     });
   });
 });
+
+describe('YoutubeProvider post analytics', () => {
+  const PUBLISHED = '2026-12-01T10:00:00Z';
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const reportRows: Record<string, { headers: string[]; rows: any[][] }> = {
+    basic: {
+      headers: [
+        'engagedViews',
+        'shares',
+        'averageViewDuration',
+        'averageViewPercentage',
+        'estimatedMinutesWatched',
+        'subscribersGained',
+      ],
+      rows: [[900, 12, 48, 37.5, 720, 6]],
+    },
+    elapsedVideoTimeRatio: {
+      headers: ['elapsedVideoTimeRatio', 'audienceWatchRatio'],
+      rows: [
+        [0.01, 1.2],
+        [0.5, 0.6],
+        [1, 0.3],
+      ],
+    },
+    subscribedStatus: {
+      headers: ['subscribedStatus', 'views'],
+      rows: [
+        ['SUBSCRIBED', 300],
+        ['UNSUBSCRIBED', 900],
+      ],
+    },
+  };
+
+  const mockYoutube = (
+    query: (params: any) => any = (params) => {
+      const report = reportRows[params.dimensions || 'basic'];
+      return {
+        data: {
+          columnHeaders: report.headers.map((name) => ({ name })),
+          rows: report.rows,
+        },
+      };
+    }
+  ) => {
+    const { google } = jest.requireActual('googleapis');
+    const reports = jest.fn(async (params: any) => query(params));
+    jest.spyOn(google, 'youtube').mockReturnValue({
+      videos: {
+        list: jest.fn(async () => ({
+          data: {
+            items: [
+              {
+                snippet: { publishedAt: PUBLISHED },
+                statistics: {
+                  viewCount: '1200',
+                  likeCount: '40',
+                  commentCount: '5',
+                  favoriteCount: '0',
+                },
+              },
+            ],
+          },
+        })),
+      },
+    } as any);
+    jest
+      .spyOn(google, 'youtubeAnalytics')
+      .mockReturnValue({ reports: { query: reports } } as any);
+    return reports;
+  };
+
+  const load = () =>
+    new YoutubeProvider().postAnalytics('channel-1', 'token', 'video-1', 7);
+
+  const byKey = (metrics: any[], key: string) =>
+    metrics.find((metric) => metric.key === key);
+
+  it('reads the episode metrics of the whole life of the video', async () => {
+    const reports = mockYoutube();
+
+    const metrics = await load();
+
+    const basic = reports.mock.calls
+      .map(([params]) => params)
+      .find((params) => !params.dimensions);
+    expect(basic).toMatchObject({
+      ids: 'channel==MINE',
+      filters: 'video==video-1',
+      startDate: '2026-11-30',
+    });
+    expect(basic.metrics.split(',').sort()).toEqual(
+      reportRows.basic.headers.slice().sort()
+    );
+
+    const totals = Object.fromEntries(
+      metrics
+        .filter((metric) => !metric.curve)
+        .map((metric) => [metric.key, metric.data[0].total])
+    );
+    expect(totals).toEqual({
+      views: '1200',
+      likes: '40',
+      comments: '5',
+      favorites: '0',
+      engaged_views: '900',
+      shares: '12',
+      average_watch_time_seconds: '48',
+      average_view_percentage: '37.5',
+      watch_time_minutes: '720',
+      subscribers_gained: '6',
+    });
+    expect(byKey(metrics, 'average_view_percentage').average).toBe(true);
+  });
+
+  it('draws the audience retention along the video', async () => {
+    const reports = mockYoutube();
+
+    const retention = byKey(await load(), 'audience_retention');
+
+    expect(
+      reports.mock.calls.find(
+        ([params]) => params.dimensions === 'elapsedVideoTimeRatio'
+      )?.[0]
+    ).toMatchObject({
+      metrics: 'audienceWatchRatio',
+      filters: 'video==video-1',
+    });
+    expect(retention.curve).toEqual([
+      { position: 0.01, value: 1.2 },
+      { position: 0.5, value: 0.6 },
+      { position: 1, value: 0.3 },
+    ]);
+    expect(retention.data).toEqual([]);
+  });
+
+  it('splits the views between subscribers and other viewers', async () => {
+    mockYoutube();
+
+    const views = byKey(await load(), 'views');
+
+    expect(views.breakdowns).toEqual([
+      {
+        label: 'Subscription',
+        values: [
+          { label: 'Subscribers', total: '300' },
+          { label: 'Not subscribed', total: '900' },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps the video statistics when YouTube Analytics answers nothing', async () => {
+    mockYoutube(() => {
+      throw Object.assign(new Error('Forbidden'), {
+        response: { status: 403 },
+      });
+    });
+
+    const metrics = await load();
+
+    expect(metrics.map((metric) => metric.key)).toEqual([
+      'views',
+      'likes',
+      'comments',
+      'favorites',
+    ]);
+  });
+});
