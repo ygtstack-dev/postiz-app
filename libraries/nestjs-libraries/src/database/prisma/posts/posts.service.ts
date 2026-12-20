@@ -368,12 +368,36 @@ export class PostsService {
       );
     }
 
+    let settings: { captions_language?: string } = {};
+    try {
+      settings = JSON.parse(post.settings || '{}') || {};
+    } catch (e) {
+      settings = {};
+    }
+    // a language left out is the one the post was published with, or the
+    // one the platform takes first (tr on YouTube, tr_TR on Facebook)
+    const language =
+      body.language ||
+      settings.captions_language ||
+      this._integrationManager.getSocialIntegration(
+        post.integration?.providerIdentifier
+      )?.captionsLanguage;
+    if (!language) {
+      throw new HttpException(
+        {
+          code: 'captions_invalid',
+          message: 'Give the language of the captions',
+        },
+        400
+      );
+    }
+
     try {
       return {
         result: await this._integrationService.uploadCaptions(
           post.integrationId,
           post.releaseId,
-          { srt: body.captions, language: body.language },
+          { srt: body.captions, language },
           orgId
         ),
       };

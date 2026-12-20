@@ -277,18 +277,88 @@ describe('UploadCaptionsDto', () => {
     expect(await errorsOf({ captions, language: 'tr-TR' })).toEqual([]);
   });
 
-  it('refuses text without timings and a missing or odd language', async () => {
+  it('refuses text without timings and an odd language', async () => {
     expect(await errorsOf({ captions: 'Merhaba', language: 'tr' })).toEqual([
       'captions',
     ]);
-    expect(
-      await errorsOf({ captions: '00:00:00,000 --> 00:00:02,000' })
-    ).toEqual(['language']);
     expect(
       await errorsOf({
         captions: '00:00:00,000 --> 00:00:02,000',
         language: 'Türkçe',
       })
     ).toEqual(['language']);
+  });
+
+  it('takes the captions without a language', async () => {
+    expect(
+      await errorsOf({ captions: '00:00:00,000 --> 00:00:02,000' })
+    ).toEqual([]);
+  });
+});
+
+describe('PostsService.uploadCaptions language', () => {
+  const srt = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
+
+  const setup = (settings: Record<string, unknown>) => {
+    const post = {
+      id: 'post-1',
+      integrationId: 'channel-1',
+      state: 'PUBLISHED',
+      releaseId: 'video-1',
+      deletedAt: null as Date | null,
+      settings: JSON.stringify(settings),
+      image: JSON.stringify([{ id: 'm1', path: 'https://cdn.example/a.mp4' }]),
+      integration: {
+        id: 'channel-1',
+        organizationId: 'org-1',
+        providerIdentifier: 'youtube',
+      },
+    };
+    const upload = jest.fn().mockResolvedValue('uploaded');
+    const getSocialIntegration = jest
+      .fn()
+      .mockReturnValue({ captionsLanguage: 'tr' });
+    const service = new PostsService(
+      { getPostById: jest.fn().mockResolvedValue(post) } as any,
+      { getSocialIntegration } as any,
+      { uploadCaptions: upload } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    return { service, upload, getSocialIntegration };
+  };
+
+  const languageOf = (upload: jest.Mock) => upload.mock.calls[0][2].language;
+
+  it('uses the captions language of the post when none is given', async () => {
+    const { service, upload } = setup({ captions_language: 'en' });
+
+    await service.uploadCaptions('org-1', 'post-1', { captions: srt });
+
+    expect(languageOf(upload)).toBe('en');
+  });
+
+  it('uses the language the channel takes first when the post has none', async () => {
+    const { service, upload, getSocialIntegration } = setup({});
+
+    await service.uploadCaptions('org-1', 'post-1', { captions: srt });
+
+    expect(getSocialIntegration).toHaveBeenCalledWith('youtube');
+    expect(languageOf(upload)).toBe('tr');
+  });
+
+  it('keeps the language it is given', async () => {
+    const { service, upload } = setup({ captions_language: 'en' });
+
+    await service.uploadCaptions('org-1', 'post-1', {
+      captions: srt,
+      language: 'de',
+    });
+
+    expect(languageOf(upload)).toBe('de');
   });
 });
