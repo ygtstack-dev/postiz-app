@@ -3,7 +3,7 @@ import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 import { generationError } from '@gitroom/nestjs-libraries/openai/generation.error';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
-import { Organization } from '@prisma/client';
+import { Organization, State } from '@prisma/client';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 import { MediaCleanupDto } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
 import { VideoManager } from '@gitroom/nestjs-libraries/videos/video.manager';
@@ -29,6 +29,15 @@ import {
 } from '@gitroom/nestjs-libraries/upload/custom.upload.validation';
 
 const CLEANUP_PAGE = 20;
+const CLEANUP_POSTS_PAGE = 500;
+
+type MediaUse = {
+  state: State;
+  publishDate: Date;
+  publishedAt: Date | null;
+  deletedAt: Date | null;
+  intervalInDays: number | null;
+};
 
 // What every upload is normalized to before a provider ever sees it. The
 // service applies exactly these, so a platform-specific need belongs in the
@@ -155,12 +164,23 @@ export class MediaService {
   }
 
   // the row goes first: a file left behind only wastes space, a row without
-  // its file would be a broken item in the media library
+  // its file would be a broken item in the media library. The uses are read
+  // again right before, a post may have taken the file since
   private async cleanupOrganizationMedia(org: string, days: number) {
     let deleted = 0;
     let bytes = 0;
     for (const media of await this.cleanableMedia(org, days)) {
-      await this._mediaRepository.deleteMedia(org, media.id);
+      const { posts, templates } = await this._mediaRepository.mediaUses(
+        org,
+        media
+      );
+      if (
+        templates ||
+        !this.canClean(posts, days) ||
+        !(await this._mediaRepository.softDeleteCleanedMedia(org, media.id))
+      ) {
+        continue;
+      }
       deleted++;
       try {
         await this.storage.removeFile(media.path);
@@ -175,31 +195,53 @@ export class MediaService {
     await this._mediaRepository.recordCleanup(org, deleted, bytes);
   }
 
-  // A file the organization's posts no longer need: every live post that uses
-  // it is published and none repeats, no set or signature has it, and the
-  // last publish (or the deletion of a post) is the given days old
+  // The files of the organization its posts no longer need, the posts read
+  // once a page for all of them
   private async cleanableMedia(org: string, days: number) {
-    const before = Date.now() - days * 24 * 60 * 60 * 1000;
-    const cleanable: { id: string; path: string; bytes: number }[] = [];
+    const candidates = (
+      await this._mediaRepository.cleanupCandidates(org)
+    ).filter((media) => this.storage.isStoredUrl(media.path));
+    if (!candidates.length) {
+      return [];
+    }
 
-    for (const media of await this._mediaRepository.cleanupCandidates(org)) {
-      if (!this.storage.isStoredUrl(media.path)) {
-        continue;
-      }
+    const named = (media: { id: string; path: string }, text?: string | null) =>
+      !!text && (text.includes(media.id) || text.includes(media.path));
+    const uses = new Map(
+      candidates.map((media) => [media.id, [] as MediaUse[]])
+    );
 
-      const { posts, templates } = await this._mediaRepository.mediaUses(
+    let cursor: string | undefined;
+    do {
+      const posts = await this._mediaRepository.organizationPosts(
         org,
-        media
+        CLEANUP_POSTS_PAGE,
+        cursor
       );
-      const needed = posts.some(
-        (post) =>
-          !post.deletedAt &&
-          (post.state !== 'PUBLISHED' || !!post.intervalInDays)
-      );
-      const last = Math.max(
-        ...posts.map((post) => (post.deletedAt || post.publishDate).getTime())
-      );
-      if (!posts.length || templates || needed || last > before) {
+      for (const post of posts) {
+        for (const media of candidates) {
+          if (
+            [post.image, post.settings, post.content].some((text) =>
+              named(media, text)
+            )
+          ) {
+            uses.get(media.id)!.push(post);
+          }
+        }
+      }
+      cursor =
+        posts.length === CLEANUP_POSTS_PAGE
+          ? posts[posts.length - 1].id
+          : undefined;
+    } while (cursor);
+
+    const templates = await this._mediaRepository.organizationTemplates(org);
+    const cleanable: { id: string; path: string; bytes: number }[] = [];
+    for (const media of candidates) {
+      if (
+        templates.some((text) => named(media, text)) ||
+        !this.canClean(uses.get(media.id)!, days)
+      ) {
         continue;
       }
 
@@ -214,6 +256,27 @@ export class MediaService {
     }
 
     return cleanable;
+  }
+
+  // A file is cleaned once it was published: no live post that uses it waits
+  // in the queue, failed, is a draft or repeats, and the last publish (or the
+  // deletion of a post) is the given days old
+  private canClean(posts: MediaUse[], days: number) {
+    const before = Date.now() - days * 24 * 60 * 60 * 1000;
+    const needed = posts.some(
+      (post) =>
+        !post.deletedAt && (post.state !== 'PUBLISHED' || !!post.intervalInDays)
+    );
+    const last = Math.max(
+      ...posts.map((post) =>
+        (post.deletedAt || post.publishedAt || post.publishDate).getTime()
+      )
+    );
+    return (
+      posts.some((post) => post.state === 'PUBLISHED') &&
+      !needed &&
+      last <= before
+    );
   }
 
   getMediaById(id: string) {

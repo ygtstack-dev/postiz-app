@@ -95,6 +95,11 @@ const table = (rows: any[]) => ({
     }
     return row;
   }),
+  updateMany: jest.fn(async ({ where, data }: any) => {
+    const found = rows.filter((row) => matches(row, where));
+    found.forEach((row) => Object.assign(row, data));
+    return { count: found.length };
+  }),
   upsert: jest.fn(async ({ where, create, update }: any) => {
     const row = rows.find((one) => matches(one, where));
     if (row) {
@@ -136,6 +141,7 @@ const post = (overrides: Record<string, unknown> = {}) => ({
   state: 'PUBLISHED',
   publishDate: daysAgo(5),
   deletedAt: null as Date | null,
+  publishedAt: null as Date | null,
   intervalInDays: null as number | null,
   image: '[]',
   settings: '{}',
@@ -264,12 +270,12 @@ describe('MediaService published media cleanup', () => {
     expect(deleted()).toEqual([]);
   });
 
-  it('deletes a media whose posts were all deleted days ago', async () => {
+  it('deletes a media of published posts that were deleted days ago', async () => {
     const episode = media('episode');
     const { service, deleted } = setup({
       media: [episode],
       posts: [
-        post({ image: uses(episode), state: 'QUEUE', deletedAt: daysAgo(4) }),
+        post({ image: uses(episode), deletedAt: daysAgo(4) }),
         post({ image: uses(episode), state: 'DRAFT', deletedAt: daysAgo(6) }),
       ],
     });
@@ -278,6 +284,79 @@ describe('MediaService published media cleanup', () => {
 
     expect(removed()).toEqual([episode.path]);
     expect(deleted()).toEqual(['episode']);
+  });
+
+  it('keeps a media no post that used it was ever published with', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({ image: uses(episode), state: 'QUEUE', deletedAt: daysAgo(4) }),
+        post({ image: uses(episode), state: 'DRAFT', deletedAt: daysAgo(6) }),
+        post({ image: uses(episode), state: 'ERROR', deletedAt: daysAgo(9) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('counts the days from when the post was really published', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({
+          image: uses(episode),
+          publishDate: daysAgo(10),
+          publishedAt: daysAgo(1),
+        }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+  });
+
+  it('leaves a media a new post took while the cleanup ran', async () => {
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    const read = db.post.findMany.getMockImplementation()!;
+    db.post.findMany.mockImplementationOnce(async (query: any) => {
+      const found = await read(query);
+      db.post.rows.push(post({ state: 'QUEUE', image: uses(episode) }));
+      return found;
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('leaves the file of a media the library deleted while the cleanup ran', async () => {
+    const episode = media('episode');
+    const { service, db } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    const read = db.post.findMany.getMockImplementation()!;
+    db.post.findMany.mockImplementationOnce(async (query: any) => {
+      const found = await read(query);
+      db.media.rows[0].deletedAt = daysAgo(0);
+      return found;
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(db.mediaCleanup.rows[0].lastDeleted).toBe(0);
   });
 
   it('waits the days from the deletion of a post', async () => {
@@ -413,6 +492,21 @@ describe('MediaService published media cleanup', () => {
     });
     expect(removed()).toEqual([]);
     expect(deleted()).toEqual([]);
+  });
+
+  it('reads the posts, sets and signatures once for all the files', async () => {
+    const files = ['one', 'two', 'three'].map((id) => media(id));
+    const { service, db } = setup({
+      media: files,
+      posts: [post({ image: uses(...files) })],
+    });
+
+    expect(await service.previewCleanup('org-a')).toEqual(
+      expect.objectContaining({ count: 3 })
+    );
+    expect(db.post.findMany).toHaveBeenCalledTimes(1);
+    expect(db.sets.findMany).toHaveBeenCalledTimes(1);
+    expect(db.signatures.findMany).toHaveBeenCalledTimes(1);
   });
 
   it('answers the defaults until the organization saves a choice', async () => {

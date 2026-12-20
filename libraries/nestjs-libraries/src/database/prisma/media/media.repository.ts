@@ -2,6 +2,15 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 import { Injectable } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 
+// what the media cleanup needs to know of a post that uses a file
+const cleanupPostSelect = {
+  state: true,
+  publishDate: true,
+  publishedAt: true,
+  deletedAt: true,
+  intervalInDays: true,
+} as const;
+
 @Injectable()
 export class MediaRepository {
   constructor(
@@ -254,6 +263,67 @@ export class MediaRepository {
     });
   }
 
+  // one page of every post of the organization, deleted ones too, with the
+  // fields a file can be named in
+  organizationPosts(org: string, take: number, cursor?: string) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: org,
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: {
+        id: 'asc',
+      },
+      select: {
+        id: true,
+        image: true,
+        settings: true,
+        content: true,
+        ...cleanupPostSelect,
+      },
+      take,
+    });
+  }
+
+  // the content of the sets and live signatures of the organization
+  async organizationTemplates(org: string) {
+    const [sets, signatures] = await Promise.all([
+      this._sets.model.sets.findMany({
+        where: {
+          organizationId: org,
+        },
+        select: {
+          content: true,
+        },
+      }),
+      this._signatures.model.signatures.findMany({
+        where: {
+          organizationId: org,
+          deletedAt: null,
+        },
+        select: {
+          content: true,
+        },
+      }),
+    ]);
+    return [...sets, ...signatures].map((template) => template.content);
+  }
+
+  // a media the library deleted in the meantime is left as it is
+  async softDeleteCleanedMedia(org: string, id: string) {
+    const { count } = await this._media.model.media.updateMany({
+      where: {
+        id,
+        organizationId: org,
+        deletedAt: null,
+      },
+      data: {
+        deletedAt: new Date(),
+      },
+    });
+    return count > 0;
+  }
+
   // every post of the organization, deleted ones too, whose media, settings
   // or text has the media, and whether a set or a signature still has it
   async mediaUses(org: string, media: { id: string; path: string }) {
@@ -266,12 +336,7 @@ export class MediaRepository {
           organizationId: org,
           OR: [...has('image'), ...has('settings'), ...has('content')],
         },
-        select: {
-          state: true,
-          publishDate: true,
-          deletedAt: true,
-          intervalInDays: true,
-        },
+        select: cleanupPostSelect,
       }),
       this._sets.model.sets.count({
         where: {
