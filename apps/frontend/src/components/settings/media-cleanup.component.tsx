@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import useSWR from 'swr';
 import i18next from 'i18next';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
@@ -42,9 +42,13 @@ export const useMediaCleanupPreview = (days: number) => {
     return (await fetch(`/media/cleanup/preview?days=${days}`)).json();
   }, [days]);
 
-  return useSWR<MediaCleanupPreview>(`media-cleanup-preview-${days}`, load, {
-    revalidateOnFocus: false,
-  });
+  return useSWR<MediaCleanupPreview>(
+    days ? `media-cleanup-preview-${days}` : null,
+    load,
+    {
+      revalidateOnFocus: false,
+    }
+  );
 };
 
 const validDays = (value: string) => {
@@ -81,10 +85,14 @@ const MediaCleanupComponent = () => {
     }
   }, [data]);
 
-  const previewDays = useMemo(
-    () => validDays(days) || data?.days || 3,
-    [days, data]
-  );
+  const [previewDays, setPreviewDays] = useState(0);
+  useEffect(() => {
+    const timer = setTimeout(
+      () => setPreviewDays(validDays(days) || data?.days || 0),
+      500
+    );
+    return () => clearTimeout(timer);
+  }, [days, data]);
   const { data: preview } = useMediaCleanupPreview(previewDays);
 
   const save = useCallback(
