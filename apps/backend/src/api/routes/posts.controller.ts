@@ -36,6 +36,7 @@ import {
   ResolveCommentDto,
 } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { RealIP } from 'nestjs-real-ip';
+import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
 
 @ApiTags('Posts')
 @Controller('/posts')
@@ -77,6 +78,15 @@ export class PostsController {
     @Body('releaseId') releaseId: string
   ) {
     return this._postsService.updateReleaseId(org.id, id, releaseId);
+  }
+
+  @Post('/:id/captions')
+  async uploadCaptions(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: UploadCaptionsDto
+  ) {
+    return this._postsService.uploadCaptions(org.id, id, body);
   }
 
   @Post('/should-shortlink')

@@ -727,13 +727,15 @@ export class IntegrationRepository {
     );
   }
 
-  // Operator commands run on the server know a channel by its id alone
-  async getActiveIntegrationById(id: string) {
+  // Operator commands run on the server know a channel by its id alone,
+  // a request also gives its organization
+  async getActiveIntegrationById(id: string, orgId?: string) {
     return this.decryptTokens(
       await this._integration.model.integration.findFirst({
         where: {
           id,
           deletedAt: null,
+          ...(orgId ? { organizationId: orgId } : {}),
         },
       })
     );

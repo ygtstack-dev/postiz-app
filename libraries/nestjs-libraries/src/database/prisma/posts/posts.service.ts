@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   NotFoundException,
   ValidationPipe,
@@ -50,7 +51,10 @@ import {
 import { AnalyticsData } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
-import { RefreshToken } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import {
+  BadBody,
+  RefreshToken,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { stripLinks } from '@gitroom/helpers/utils/strip.links';
@@ -59,6 +63,7 @@ import { plainToInstance } from 'class-transformer';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { postContentPlainText } from '@gitroom/helpers/utils/sanitize.post.content';
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
+import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
 
@@ -328,6 +333,73 @@ export class PostsService {
     }
 
     return { releaseURL: post.releaseURL, pending: true };
+  }
+
+  // The channel of the post adds the captions to the video it published; only
+  // the platform's answer reaches the app, never the request (it has the token)
+  async uploadCaptions(orgId: string, postId: string, body: UploadCaptionsDto) {
+    const post = await this._postRepository.getPostById(postId, orgId);
+    if (!post || post.deletedAt || post.integration?.organizationId !== orgId) {
+      throw new HttpException(
+        { code: 'post_not_found', message: 'Post not found' },
+        404
+      );
+    }
+
+    if (
+      post.state !== 'PUBLISHED' ||
+      !post.releaseId ||
+      post.releaseId === 'missing'
+    ) {
+      throw new HttpException(
+        {
+          code: 'captions_not_published',
+          message: 'Captions can only be added to a published post',
+        },
+        400
+      );
+    }
+
+    const media: { path?: string }[] = JSON.parse(post.image || '[]');
+    if (!media.some((item) => hasExtension(item?.path, 'mp4'))) {
+      throw new HttpException(
+        { code: 'captions_not_video', message: 'The post has no video' },
+        400
+      );
+    }
+
+    try {
+      return {
+        result: await this._integrationService.uploadCaptions(
+          post.integrationId,
+          post.releaseId,
+          { srt: body.captions, language: body.language },
+          orgId
+        ),
+      };
+    } catch (err) {
+      if (err instanceof RefreshToken) {
+        throw new HttpException(
+          {
+            code: 'channel_unavailable',
+            message: 'The platform refused the token, reconnect the channel',
+          },
+          400
+        );
+      }
+
+      if (err instanceof BadBody) {
+        let message = err.message;
+        try {
+          message =
+            JSON.parse(String((err.details?.[0] as any)?.json))?.error
+              ?.message || message;
+        } catch (e) {}
+        throw new HttpException({ code: 'captions_refused', message }, 400);
+      }
+
+      throw err;
+    }
   }
 
   async checkPostAnalytics(

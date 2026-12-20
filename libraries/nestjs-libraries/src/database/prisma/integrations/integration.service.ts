@@ -355,24 +355,33 @@ export class IntegrationService {
   }
 
   // Adds captions to a video that is already published (by Postiz or not),
-  // with the stored token of the channel: for operator commands on the server
+  // with the stored token of the channel. Operator commands give no
+  // organization; the code of a refusal is what the app shows
   async uploadCaptions(
     id: string,
     videoId: string,
-    captions: { srt: string; language: string; name?: string }
+    captions: { srt: string; language: string; name?: string },
+    orgId?: string
   ) {
     const integration =
-      await this._integrationRepository.getActiveIntegrationById(id);
+      await this._integrationRepository.getActiveIntegrationById(id, orgId);
     if (!integration) {
-      throw new Error('Channel not found');
+      throw new HttpException(
+        { code: 'channel_not_found', message: 'Channel not found' },
+        404
+      );
     }
 
     const provider = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
     if (!provider?.uploadCaptions) {
-      throw new Error(
-        `${integration.providerIdentifier} channels take no caption files`
+      throw new HttpException(
+        {
+          code: 'captions_not_supported',
+          message: `${integration.providerIdentifier} channels take no caption files`,
+        },
+        400
       );
     }
 
@@ -381,8 +390,13 @@ export class IntegrationService {
       integration.refreshNeeded ||
       integration.inBetweenSteps
     ) {
-      throw new Error(
-        'The channel is disabled or has to be reconnected in Postiz first'
+      throw new HttpException(
+        {
+          code: 'channel_unavailable',
+          message:
+            'The channel is disabled or has to be reconnected in Postiz first',
+        },
+        400
       );
     }
 
@@ -395,8 +409,13 @@ export class IntegrationService {
         integration
       );
       if (!refresh) {
-        throw new Error(
-          'The channel token could not be refreshed, reconnect the channel in Postiz'
+        throw new HttpException(
+          {
+            code: 'channel_unavailable',
+            message:
+              'The channel token could not be refreshed, reconnect the channel in Postiz',
+          },
+          400
         );
       }
 

@@ -1317,5 +1317,19 @@
   "instagram_music": "Müzik",
   "instagram_original_sound": "Orijinal ses",
   "instagram_search_audio": "Ses ara (boş bırakılırsa popüler sesler gösterilir)",
-  "instagram_no_audio_found": "Ses bulunamadı"
+  "instagram_no_audio_found": "Ses bulunamadı",
+  "upload_captions": "Altyazı yükle",
+  "captions_upload_description": "Videonun .srt dosyasını ve dilini seçin. Altyazı, platformda yayınlanmış olan videoya eklenir.",
+  "captions_choose_srt": ".srt dosyası seç",
+  "captions_no_file": "Dosya seçilmedi",
+  "captions_uploaded": "Altyazı yüklendi",
+  "captions_already_exist": "Videoda bu dilde zaten altyazı var, hiçbir şey yüklenmedi",
+  "captions_upload_failed": "Altyazı yüklenemedi",
+  "captions_not_published": "Altyazı yalnız yayınlanmış gönderiye eklenebilir",
+  "captions_not_video": "Bu gönderide video yok",
+  "captions_not_supported": "Bu kanal altyazı dosyası kabul etmiyor",
+  "captions_channel_not_found": "Bu gönderinin kanalı bulunamadı",
+  "captions_channel_unavailable": "Kanal devre dışı ya da önce yeniden bağlanması gerekiyor",
+  "captions_refused": "Platform altyazıyı kabul etmedi:",
+  "captions_invalid": "Bir .srt dosyası seçin ve dili tr ya da tr_TR gibi bir kodla yazın"
 }

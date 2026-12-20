@@ -69,7 +69,8 @@ describe('IntegrationService.uploadCaptions', () => {
 
     expect(result).toBe('uploaded');
     expect(repository.getActiveIntegrationById).toHaveBeenCalledWith(
-      'channel-1'
+      'channel-1',
+      undefined
     );
     expect(provider.uploadCaptions).toHaveBeenCalledWith(
       'stored',
@@ -78,6 +79,20 @@ describe('IntegrationService.uploadCaptions', () => {
       integration
     );
     expect(refresh.refresh).not.toHaveBeenCalled();
+  });
+
+  it('looks the channel up in the organization of the post', async () => {
+    const provider = {
+      uploadCaptions: jest.fn().mockResolvedValue('uploaded'),
+    };
+    const { service, repository } = setup(channel(), provider);
+
+    await service.uploadCaptions('channel-1', 'video-1', captions, 'org-1');
+
+    expect(repository.getActiveIntegrationById).toHaveBeenCalledWith(
+      'channel-1',
+      'org-1'
+    );
   });
 
   it('refreshes an expired token first', async () => {
@@ -152,5 +167,50 @@ describe('IntegrationService.uploadCaptions', () => {
     await expect(
       service.uploadCaptions('channel-1', 'video-1', captions)
     ).rejects.toThrow('Channel not found');
+  });
+
+  describe('tells the screen why it refused', () => {
+    const refusal = async (promise: Promise<unknown>) => {
+      const err: any = await promise.catch((e) => e);
+      return { status: err?.getStatus?.(), code: err?.getResponse?.()?.code };
+    };
+
+    it('an unknown channel', async () => {
+      const { service } = setup(null, undefined);
+
+      expect(
+        await refusal(service.uploadCaptions('channel-1', 'video-1', captions))
+      ).toEqual({ status: 404, code: 'channel_not_found' });
+    });
+
+    it('a platform that takes no caption files', async () => {
+      const { service } = setup(channel({ providerIdentifier: 'x' }), {});
+
+      expect(
+        await refusal(service.uploadCaptions('channel-1', 'video-1', captions))
+      ).toEqual({ status: 400, code: 'captions_not_supported' });
+    });
+
+    it('a disabled channel', async () => {
+      const { service } = setup(channel({ disabled: true }), {
+        uploadCaptions: jest.fn(),
+      });
+
+      expect(
+        await refusal(service.uploadCaptions('channel-1', 'video-1', captions))
+      ).toEqual({ status: 400, code: 'channel_unavailable' });
+    });
+
+    it('a token that could not be refreshed', async () => {
+      const { service } = setup(
+        channel({ tokenExpiration: dayjs().subtract(1, 'minute').toDate() }),
+        { uploadCaptions: jest.fn() },
+        false
+      );
+
+      expect(
+        await refusal(service.uploadCaptions('channel-1', 'video-1', captions))
+      ).toEqual({ status: 400, code: 'channel_unavailable' });
+    });
   });
 });

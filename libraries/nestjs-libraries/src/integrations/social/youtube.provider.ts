@@ -84,6 +84,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   ];
 
   editor = 'normal' as const;
+  captionsLanguage = 'tr';
   maxLength() {
     return 5000;
   }

@@ -115,6 +115,8 @@ export interface Integrations {
   changeProfilePicture: boolean;
   additionalSettings: string;
   changeNickName: boolean;
+  uploadCaptions?: boolean;
+  captionsLanguage?: string;
   time: {
     time: number;
   }[];

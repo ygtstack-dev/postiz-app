@@ -233,6 +233,9 @@ export interface SocialProvider
   // cannot be refreshed and does not expire on its stored expiration date,
   // or those calls don't use it
   noRefreshBeforeCall?: boolean;
+  // Language first offered when captions are added to a published video, in
+  // the format the platform takes for uploadCaptions
+  captionsLanguage?: string;
   refreshErrorMessage?(err: any): string | undefined;
   dto?: any;
   maxLength: (additionalSettings?: any, settings?: any) => number;

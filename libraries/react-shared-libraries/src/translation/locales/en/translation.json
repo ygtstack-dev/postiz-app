@@ -1319,5 +1319,19 @@
   "instagram_music": "Music",
   "instagram_original_sound": "Original sound",
   "instagram_search_audio": "Search audio (empty shows trending)",
-  "instagram_no_audio_found": "No audio found"
+  "instagram_no_audio_found": "No audio found",
+  "upload_captions": "Upload captions",
+  "captions_upload_description": "Choose the .srt file of the video and its language. The captions are added to the video already published on the platform.",
+  "captions_choose_srt": "Choose an .srt file",
+  "captions_no_file": "No file chosen",
+  "captions_uploaded": "Captions uploaded",
+  "captions_already_exist": "The video already has captions in this language, nothing was uploaded",
+  "captions_upload_failed": "The captions could not be uploaded",
+  "captions_not_published": "Captions can only be added to a published post",
+  "captions_not_video": "This post has no video",
+  "captions_not_supported": "This channel takes no caption files",
+  "captions_channel_not_found": "The channel of this post was not found",
+  "captions_channel_unavailable": "The channel is disabled or has to be reconnected first",
+  "captions_refused": "The platform refused the captions:",
+  "captions_invalid": "Choose an .srt file and write the language as a code such as tr or tr_TR"
 }

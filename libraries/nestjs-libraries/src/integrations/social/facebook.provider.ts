@@ -81,6 +81,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   multiAdd = true;
   pageRequiredToPost = true;
   noRefreshBeforeCall = true;
+  captionsLanguage = 'tr_TR';
   // Page insights keep two years and allow 90 days per since/until request
   analyticsPreviousPeriod = true;
   scopes = [
