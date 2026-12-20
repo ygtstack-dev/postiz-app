@@ -263,6 +263,72 @@ describe('PostsService.uploadCaptions', () => {
   });
 });
 
+describe('PostsService.createPost with media deleted from the library', () => {
+  const body = (image: { id: string; path: string }[]) =>
+    ({
+      type: 'schedule',
+      shortLink: false,
+      date: '2026-12-21T10:00:00',
+      tags: [],
+      posts: [
+        {
+          integration: { id: 'channel-1' },
+          settings: { __type: 'youtube' },
+          value: [{ id: '', content: 'Bölüm 12', image }],
+        },
+      ],
+    } as any);
+
+  const setup = (unavailable: string[]) => {
+    const createOrUpdatePost = jest.fn().mockResolvedValue({ posts: [] });
+    const unavailableMedia = jest.fn().mockResolvedValue(unavailable);
+    const service = new PostsService(
+      { createOrUpdatePost } as any,
+      { getSocialIntegration: () => ({}) } as any,
+      {} as any,
+      { unavailableMedia } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    return { service, createOrUpdatePost, unavailableMedia };
+  };
+
+  it('refuses a post with a file the media cleanup removed', async () => {
+    const { service, createOrUpdatePost, unavailableMedia } = setup(['m-1']);
+
+    const err: any = await service
+      .createPost(
+        'org-1',
+        body([{ id: 'm-1', path: 'https://app.example/uploads/a.mp4' }]),
+        'API' as any
+      )
+      .catch((e) => e);
+
+    expect(unavailableMedia).toHaveBeenCalledWith('org-1', ['m-1']);
+    expect(err).toBeInstanceOf(HttpException);
+    expect(err.getStatus()).toBe(400);
+    expect(err.getResponse()).toEqual(
+      expect.objectContaining({ code: 'media_deleted' })
+    );
+    expect(createOrUpdatePost).not.toHaveBeenCalled();
+  });
+
+  it('saves a post whose files are all still there', async () => {
+    const { service, createOrUpdatePost } = setup([]);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'm-1', path: 'https://app.example/uploads/a.mp4' }]),
+      'API' as any
+    );
+
+    expect(createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('UploadCaptionsDto', () => {
   const errorsOf = async (body: Record<string, unknown>) =>
     (await validate(plainToInstance(UploadCaptionsDto, body))).map(

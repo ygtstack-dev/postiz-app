@@ -110,6 +110,25 @@ export class MediaService {
     return this._mediaRepository.deleteMedia(org, id);
   }
 
+  // Media deleted from the library whose file is gone too, as the media
+  // cleanup leaves them; a deleted media keeps its file otherwise, and a
+  // storage that can't look at its files is trusted
+  async unavailableMedia(org: string, ids: string[]) {
+    if (!ids.length || !this.storage.fileSize) {
+      return [];
+    }
+    const unavailable: string[] = [];
+    for (const media of await this._mediaRepository.deletedMedia(org, ids)) {
+      const size = await this.storage
+        .fileSize(media.path)
+        .catch((): undefined => undefined);
+      if (size === undefined) {
+        unavailable.push(media.id);
+      }
+    }
+    return unavailable;
+  }
+
   async getCleanup(org: string) {
     const cleanup = await this._mediaRepository.getCleanup(org);
     return {

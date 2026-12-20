@@ -61,6 +61,12 @@ const matches = (record: any, where: any = {}): boolean =>
       if ('gt' in rule) {
         return record[field] > rule.gt;
       }
+      if ('in' in rule) {
+        return rule.in.includes(record[field]);
+      }
+      if ('not' in rule) {
+        return (record[field] ?? null) !== rule.not;
+      }
       return matches(record[field] || {}, rule);
     }
     return (record[field] ?? null) === rule;
@@ -526,6 +532,40 @@ describe('MediaService published media cleanup', () => {
     expect(await service.getCleanup('org-a')).toEqual(
       expect.objectContaining({ enabled: true, days: 7 })
     );
+  });
+});
+
+describe('MediaService.unavailableMedia', () => {
+  const fileSize = mockStorage.fileSize;
+
+  afterEach(() => {
+    mockStorage.fileSize = fileSize;
+  });
+
+  it('names the media deleted from the library whose file is gone', async () => {
+    const gone = media('gone', { deletedAt: daysAgo(1) });
+    const kept = media('kept', { deletedAt: daysAgo(1) });
+    const live = media('live');
+    const other = media('other', {
+      organizationId: 'org-b',
+      deletedAt: daysAgo(1),
+    });
+    mockStorage.fileSize.mockImplementation(async (path: string) =>
+      path === kept.path ? 10 : undefined
+    );
+    const { service } = setup({ media: [gone, kept, live, other] });
+
+    expect(
+      await service.unavailableMedia('org-a', ['gone', 'kept', 'live', 'other'])
+    ).toEqual(['gone']);
+  });
+
+  it('trusts a deleted media of a storage that cannot look at its files', async () => {
+    const gone = media('gone', { deletedAt: daysAgo(1) });
+    delete (mockStorage as Partial<typeof mockStorage>).fileSize;
+    const { service } = setup({ media: [gone] });
+
+    expect(await service.unavailableMedia('org-a', ['gone'])).toEqual([]);
   });
 });
 

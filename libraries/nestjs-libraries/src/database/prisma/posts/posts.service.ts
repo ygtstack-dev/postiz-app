@@ -1334,6 +1334,31 @@ export class PostsService {
     const postList = [];
     const batchId = uuidv4();
 
+    // a file the media cleanup removed can't be published again, the post is
+    // refused before anything is saved
+    const mediaIds = [
+      ...new Set(
+        body.posts.flatMap((post) =>
+          (post.value || []).flatMap((value) =>
+            (value.image || []).map((image) => image?.id).filter(Boolean)
+          )
+        )
+      ),
+    ];
+    if (
+      mediaIds.length &&
+      (await this._mediaService.unavailableMedia(orgId, mediaIds)).length
+    ) {
+      throw new HttpException(
+        {
+          code: 'media_deleted',
+          message:
+            'A file of this post was deleted from the media library. Remove it and choose the file again.',
+        },
+        400
+      );
+    }
+
     // an automation of another organization or platform is never attached,
     // and one that was deleted since the editor loaded the post is removed
     for (const post of body.posts) {

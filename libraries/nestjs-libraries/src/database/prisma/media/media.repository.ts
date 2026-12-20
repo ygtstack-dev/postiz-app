@@ -309,6 +309,20 @@ export class MediaRepository {
     return [...sets, ...signatures].map((template) => template.content);
   }
 
+  deletedMedia(org: string, ids: string[]) {
+    return this._media.model.media.findMany({
+      where: {
+        organizationId: org,
+        id: { in: ids },
+        deletedAt: { not: null },
+      },
+      select: {
+        id: true,
+        path: true,
+      },
+    });
+  }
+
   // a media the library deleted in the meantime is left as it is
   async softDeleteCleanedMedia(org: string, id: string) {
     const { count } = await this._media.model.media.updateMany({
