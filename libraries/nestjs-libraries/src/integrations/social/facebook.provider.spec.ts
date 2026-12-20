@@ -942,3 +942,199 @@ describe('FacebookProvider video posts', () => {
     });
   });
 });
+
+describe('FacebookProvider stories', () => {
+  const originalFetch = global.fetch;
+  const PHOTO_URL = 'https://cdn.test/uploads/cover.jpg';
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const mockStories = (
+    videoStatuses: string[] = ['upload_complete'],
+    finish: () => Response = () =>
+      new Response(JSON.stringify({ success: true, post_id: 'story-1' }), {
+        status: 200,
+      })
+  ) => {
+    const calls: Call[] = [];
+    let statusReads = 0;
+    let published = 0;
+
+    global.fetch = jest.fn(async (input: any, init: any = {}) => {
+      const url = new URL(String(input));
+      const method = init.method || 'GET';
+      calls.push({ url, method, headers: init.headers || {}, body: init.body });
+
+      if (
+        url.pathname === '/v25.0/page-1/video_stories' &&
+        url.searchParams.get('upload_phase') === 'start'
+      ) {
+        return new Response(
+          JSON.stringify({
+            video_id: 'story-video-1',
+            upload_url:
+              'https://rupload.facebook.com/video-upload/v25.0/story-video-1',
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (url.href.startsWith('https://rupload.facebook.com/')) {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+        });
+      }
+
+      if (url.pathname === '/v25.0/story-video-1' && method === 'GET') {
+        const status =
+          videoStatuses[Math.min(statusReads++, videoStatuses.length - 1)];
+        return new Response(
+          JSON.stringify({ status: { video_status: status } }),
+          { status: 200 }
+        );
+      }
+
+      if (url.pathname === '/v25.0/page-1/photos') {
+        return new Response(JSON.stringify({ id: 'story-photo-1' }), {
+          status: 200,
+        });
+      }
+
+      if (
+        url.pathname === '/v25.0/page-1/video_stories' &&
+        url.searchParams.get('upload_phase') === 'finish'
+      ) {
+        published++;
+        return finish();
+      }
+
+      if (url.pathname === '/v25.0/page-1/photo_stories') {
+        published++;
+        return new Response(
+          JSON.stringify({ success: true, post_id: `story-${published}` }),
+          { status: 200 }
+        );
+      }
+
+      throw new Error(`Unexpected request ${method} ${url.href}`);
+    }) as any;
+
+    return calls;
+  };
+
+  const story = (paths: string[], settings: Partial<FacebookDto> = {}) =>
+    new FacebookProvider().post(
+      'page-1',
+      'token',
+      [
+        {
+          id: 'post-1',
+          message: '',
+          settings: { post_type: 'story', ...settings } as FacebookDto,
+          media: paths.map((path) => ({
+            type: path.endsWith('.mp4')
+              ? ('video' as const)
+              : ('image' as const),
+            path,
+          })),
+        },
+      ],
+      { internalId: 'page-1' } as any
+    );
+
+  const published = (calls: Call[]) =>
+    calls.filter(
+      (c) =>
+        c.url.pathname === '/v25.0/page-1/photo_stories' ||
+        (c.url.pathname === '/v25.0/page-1/video_stories' &&
+          c.url.searchParams.get('upload_phase') === 'finish')
+    );
+
+  it('publishes a video story in the start, upload and finish phases', async () => {
+    const calls = mockStories();
+
+    const [result] = await story([VIDEO_URL]);
+
+    const upload = calls.find((c) =>
+      c.url.href.startsWith('https://rupload.facebook.com/')
+    );
+    expect(upload?.method).toBe('POST');
+    expect(upload?.headers.file_url).toBe(VIDEO_URL);
+    expect(upload?.headers.Authorization).toBe('OAuth token');
+
+    const [finish] = published(calls);
+    expect(finish.method).toBe('POST');
+    expect(finish.url.searchParams.get('video_id')).toBe('story-video-1');
+    expect(finish.url.searchParams.has('is_ai_generated')).toBe(false);
+
+    expect(result).toEqual({
+      id: 'post-1',
+      postId: 'story-1',
+      releaseURL: 'https://www.facebook.com/stories/story-1',
+      status: 'success',
+    });
+  });
+
+  it('waits until Facebook has the whole video before the finish phase', async () => {
+    const calls = mockStories([
+      'in_progress',
+      'in_progress',
+      'upload_complete',
+    ]);
+
+    await story([VIDEO_URL]);
+
+    const finishAt = calls.indexOf(published(calls)[0]);
+    const statusReads = calls
+      .slice(0, finishAt)
+      .filter((c) => c.url.pathname === '/v25.0/story-video-1');
+    expect(statusReads.length).toBeGreaterThanOrEqual(3);
+    expect(published(calls)).toHaveLength(1);
+  });
+
+  it('fails the post when Facebook could not process the video', async () => {
+    const calls = mockStories(['error']);
+
+    await expect(story([VIDEO_URL])).rejects.toThrow();
+
+    expect(published(calls)).toHaveLength(0);
+  });
+
+  it('labels the story as AI generated only when made_with_ai is on', async () => {
+    const calls = mockStories();
+
+    await story([VIDEO_URL], { made_with_ai: true });
+
+    expect(published(calls)[0].url.searchParams.get('is_ai_generated')).toBe(
+      'true'
+    );
+  });
+
+  it('publishes every media as its own story, in order and once', async () => {
+    const calls = mockStories(
+      ['upload_complete'],
+      () =>
+        new Response(JSON.stringify({ success: true, post_id: 'story-2' }), {
+          status: 200,
+        })
+    );
+
+    const [result] = await story([PHOTO_URL, VIDEO_URL]);
+
+    const photo = calls.find((c) => c.url.pathname === '/v25.0/page-1/photos');
+    expect(JSON.parse(photo?.body)).toEqual({
+      url: PHOTO_URL,
+      published: false,
+    });
+    expect(
+      published(calls).map((c) => c.url.pathname.split('/').pop())
+    ).toEqual(['photo_stories', 'video_stories']);
+    expect(published(calls)[0].url.searchParams.get('photo_id')).toBe(
+      'story-photo-1'
+    );
+    expect(result.releaseURL).toBe('https://www.facebook.com/stories/story-2');
+  });
+});

@@ -149,3 +149,152 @@ describe('InstagramProvider', () => {
     });
   });
 });
+
+describe('InstagramProvider stories', () => {
+  const originalFetch = global.fetch;
+  const VIDEO = 'https://cdn.test/episode.mp4';
+  const PHOTO = 'https://cdn.test/cover.jpg';
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mockInstagram = (statuses: Record<string, string[]> = {}) => {
+    const created: URLSearchParams[] = [];
+    const published: string[] = [];
+    const reads: Record<string, number> = {};
+    const order: string[] = [];
+
+    global.fetch = jest.fn(async (input: any, init: any = {}) => {
+      const url = new URL(String(input));
+      const method = init.method || 'GET';
+
+      if (url.pathname.endsWith('/ig-1/media') && method === 'POST') {
+        created.push(url.searchParams);
+        return new Response(
+          JSON.stringify({ id: `container-${created.length}` }),
+          { status: 200 }
+        );
+      }
+
+      if (url.pathname.endsWith('/ig-1/media_publish') && method === 'POST') {
+        const container = url.searchParams.get('creation_id')!;
+        published.push(container);
+        order.push(`publish ${container}`);
+        return new Response(
+          JSON.stringify({ id: container.replace('container', 'media') }),
+          { status: 200 }
+        );
+      }
+
+      const container = url.pathname.match(/\/(container-\d+)$/)?.[1];
+      if (container && method === 'GET') {
+        if (published.includes(container)) {
+          return new Response(JSON.stringify({ status_code: 'PUBLISHED' }), {
+            status: 200,
+          });
+        }
+        const list = statuses[container] || ['FINISHED'];
+        const status = list[Math.min(reads[container] || 0, list.length - 1)];
+        reads[container] = (reads[container] || 0) + 1;
+        order.push(`${container} ${status}`);
+        return new Response(JSON.stringify({ status_code: status }), {
+          status: 200,
+        });
+      }
+
+      const media = url.pathname.match(/\/(media-\d+)$/)?.[1];
+      if (media && url.searchParams.get('fields') === 'permalink') {
+        return new Response(
+          JSON.stringify({
+            permalink: `https://www.instagram.com/stories/show/${media}`,
+          }),
+          { status: 200 }
+        );
+      }
+
+      throw new Error(`Unexpected request ${method} ${url.href}`);
+    }) as any;
+
+    return { created, published, order };
+  };
+
+  const story = (paths: string[]) =>
+    new InstagramProvider().post(
+      'ig-1',
+      'token',
+      [
+        {
+          id: 'post-1',
+          message: 'Episode caption',
+          settings: {
+            post_type: 'story',
+            share_to_feed: true,
+            audio_name: 'Ses',
+          } as InstagramDto,
+          media: paths.map((path) => ({
+            type: path.endsWith('.mp4')
+              ? ('video' as const)
+              : ('image' as const),
+            path,
+          })),
+        },
+      ],
+      { internalId: 'ig-1', profile: 'show' } as any
+    );
+
+  it('publishes a video story once Instagram has processed it', async () => {
+    const meta = mockInstagram({
+      'container-1': ['IN_PROGRESS', 'IN_PROGRESS', 'FINISHED'],
+    });
+
+    const [result] = await story([VIDEO]);
+
+    expect(meta.created).toHaveLength(1);
+    expect(meta.created[0].get('media_type')).toBe('STORIES');
+    expect(meta.created[0].get('video_url')).toBe(VIDEO);
+    expect(meta.created[0].has('share_to_feed')).toBe(false);
+    expect(meta.created[0].has('audio_name')).toBe(false);
+    expect(
+      meta.order.slice(0, meta.order.indexOf('publish container-1'))
+    ).toContain('container-1 FINISHED');
+    expect(meta.published).toEqual(['container-1']);
+    expect(result).toEqual({
+      id: 'post-1',
+      postId: 'media-1',
+      releaseURL: 'https://www.instagram.com/stories/show/media-1',
+      status: 'success',
+    });
+  });
+
+  it('publishes an image story', async () => {
+    const meta = mockInstagram();
+
+    await story([PHOTO]);
+
+    expect(meta.created[0].get('media_type')).toBe('STORIES');
+    expect(meta.created[0].get('image_url')).toBe(PHOTO);
+    expect(meta.published).toEqual(['container-1']);
+  });
+
+  it('publishes every media as its own story, once each', async () => {
+    const meta = mockInstagram({ 'container-2': ['IN_PROGRESS', 'FINISHED'] });
+
+    await story([PHOTO, VIDEO]);
+
+    expect(meta.created.map((c) => c.get('media_type'))).toEqual([
+      'STORIES',
+      'STORIES',
+    ]);
+    expect(meta.created.some((c) => c.has('is_carousel_item'))).toBe(false);
+    expect(meta.published).toEqual(['container-1', 'container-2']);
+  });
+
+  it('fails the post when Instagram could not process the video', async () => {
+    const meta = mockInstagram({ 'container-1': ['ERROR'] });
+
+    await expect(story([VIDEO])).rejects.toThrow();
+
+    expect(meta.published).toHaveLength(0);
+  });
+});
