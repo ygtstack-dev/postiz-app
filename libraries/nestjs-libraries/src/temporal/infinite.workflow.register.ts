@@ -24,6 +24,15 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
             taskQueue: 'main',
           });
       } catch (err) {}
+
+      try {
+        await this._temporalService.client
+          ?.getRawClient()
+          ?.workflow?.start('mediaCleanupWorkflow', {
+            workflowId: 'media-cleanup-workflow',
+            taskQueue: 'main',
+          });
+      } catch (err) {}
     }
   }
 }

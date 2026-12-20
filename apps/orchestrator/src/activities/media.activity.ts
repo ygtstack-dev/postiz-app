@@ -23,4 +23,10 @@ export class MediaActivity {
   async failMediaProcessing(mediaId: string, error: string) {
     return this._mediaService.failProcessing(mediaId, error);
   }
+
+  // Returns the cursor of the next page of organizations, null after the last
+  @ActivityMethod()
+  async cleanupPublishedMedia({ cursor }: { cursor?: string }) {
+    return this._mediaService.cleanupPublishedMedia(cursor);
+  }
 }
