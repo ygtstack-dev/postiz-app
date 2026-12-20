@@ -4,6 +4,7 @@ import {
   AnalyticsBreakdownItem,
   AnalyticsMetric,
   formatMetric,
+  useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 
 // Categorical chart slots in a fixed order. The provider sends the parts of a
@@ -23,6 +24,7 @@ const exact = (value: number) => formatMetric(value, {}, false);
 
 // A whole of 2 to 4 parts: one thin bar with true widths, and its legend
 const Meter: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
+  const label = useAnalyticsLabel();
   const parts = breakdown.values
     .slice(0, chartColors.length)
     .map((part, slot) => ({
@@ -53,7 +55,7 @@ const Meter: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
             <div
               className={clsx('w-[8px] h-[8px] rounded-full shrink-0', part.color)}
             />
-            <div className="flex-1 truncate">{part.label}</div>
+            <div className="flex-1 truncate">{label(part.label)}</div>
             <div className="tabular-nums" title={exact(part.total)}>
               {format(part.total)}
             </div>
@@ -70,6 +72,7 @@ const Meter: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
 // 5 parts or more: a ranked list, each bar as long as its part against the
 // biggest one
 const BarList: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
+  const label = useAnalyticsLabel();
   const parts = breakdown.values
     .map((part) => ({ label: part.label, total: Number(part.total) || 0 }))
     .filter((part) => part.total > 0)
@@ -87,7 +90,7 @@ const BarList: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
             className="absolute inset-y-0 start-0 rounded-[6px] bg-[#612bd3]/15"
             style={{ width: `${Math.max((part.total / max) * 100, 2)}%` }}
           />
-          <div className="relative truncate">{part.label}</div>
+          <div className="relative truncate">{label(part.label)}</div>
           <div className="relative tabular-nums" title={exact(part.total)}>
             {format(part.total)}
           </div>
@@ -99,8 +102,13 @@ const BarList: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
 
 const BreakdownPanel: FC<{
   label: string;
-  items: Array<{ metric: string; breakdown: AnalyticsBreakdownItem }>;
+  items: Array<{
+    metric: string;
+    metricKey?: string;
+    breakdown: AnalyticsBreakdownItem;
+  }>;
 }> = ({ label, items }) => {
+  const text = useAnalyticsLabel();
   const [current, setCurrent] = useState(0);
   // the metrics can change under the same panel (another range or channel)
   const index = current < items.length ? current : 0;
@@ -110,7 +118,7 @@ const BreakdownPanel: FC<{
   return (
     <div className="flex flex-col gap-[16px] h-full p-[16px] bg-newTableHeader border border-newTableBorder rounded-[12px] min-w-0">
       <div className="flex items-center justify-between gap-[12px] flex-wrap">
-        <div className="text-[15px] font-[600]">{label}</div>
+        <div className="text-[15px] font-[600]">{text(label)}</div>
         {items.length > 1 && (
           <div className="flex flex-wrap p-[2px] border border-newTableBorder rounded-[8px] text-[12px] font-[500]">
             {items.map((item, position) => (
@@ -125,7 +133,7 @@ const BreakdownPanel: FC<{
                     : 'text-textItemBlur'
                 )}
               >
-                {item.metric}
+                {text(item.metric, item.metricKey)}
               </button>
             ))}
           </div>
@@ -148,7 +156,11 @@ export const BreakdownPanels: FC<{ metrics: AnalyticsMetric[] }> = ({
   const panels = useMemo(() => {
     const byDimension = new Map<
       string,
-      Array<{ metric: string; breakdown: AnalyticsBreakdownItem }>
+      Array<{
+        metric: string;
+        metricKey?: string;
+        breakdown: AnalyticsBreakdownItem;
+      }>
     >();
     for (const metric of metrics) {
       for (const breakdown of metric.breakdowns || []) {
@@ -157,7 +169,7 @@ export const BreakdownPanels: FC<{ metrics: AnalyticsMetric[] }> = ({
         }
         byDimension.set(breakdown.label, [
           ...(byDimension.get(breakdown.label) || []),
-          { metric: metric.label, breakdown },
+          { metric: metric.label, metricKey: metric.key, breakdown },
         ]);
       }
     }

@@ -5,7 +5,10 @@ import dayjs from 'dayjs';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useMediaDirectory } from '@gitroom/react/helpers/use.media.directory';
-import { formatMetric } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
+import {
+  formatMetric,
+  useAnalyticsLabel,
+} from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 
 interface ChannelPost {
   id: string;
@@ -14,10 +17,12 @@ interface ChannelPost {
   publishDate: string;
   releaseURL?: string;
   analytics: Array<{
+    key?: string;
     label: string;
     total: string;
     average?: boolean;
     ratio?: boolean;
+    curve?: Array<{ position: number; value: number }>;
   }>;
 }
 
@@ -49,15 +54,29 @@ export const TopPosts: FC<{ integrationId: string; date: number }> = ({
   date,
 }) => {
   const t = useT();
+  const label = useAnalyticsLabel();
   const mediaDirectory = useMediaDirectory();
   const { data, isLoading } = useChannelPosts(integrationId, date);
   const posts = useMemo(() => (Array.isArray(data) ? data : []), [data]);
 
-  // the metrics most posts have, as columns
+  // the metrics most posts have, as columns; one along the video
+  // (retention) has no number for a column
+  const keys = useMemo(
+    () =>
+      new Map(
+        posts.flatMap((post) =>
+          post.analytics.map((metric) => [metric.label, metric.key] as const)
+        )
+      ),
+    [posts]
+  );
   const columns = useMemo(() => {
     const count = new Map<string, number>();
     for (const post of posts) {
       for (const metric of post.analytics) {
+        if (metric.curve?.length) {
+          continue;
+        }
         count.set(metric.label, (count.get(metric.label) || 0) + 1);
       }
     }
@@ -114,7 +133,7 @@ export const TopPosts: FC<{ integrationId: string; date: number }> = ({
               column === sortColumn && 'text-newTextColor'
             )}
           >
-            {column}
+            {label(column, keys.get(column))}
             {column === sortColumn ? ' ↓' : ''}
           </button>
         ))}
@@ -169,7 +188,7 @@ export const TopPosts: FC<{ integrationId: string; date: number }> = ({
                   className="w-[110px] text-end text-[14px] tabular-nums mobile:w-auto mobile:text-start"
                 >
                   <span className="hidden mobile:inline text-textItemBlur">
-                    {column}{' '}
+                    {label(column, keys.get(column))}{' '}
                   </span>
                   {metric ? formatMetric(Number(metric.total) || 0, metric) : '-'}
                 </div>

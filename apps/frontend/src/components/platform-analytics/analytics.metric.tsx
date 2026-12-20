@@ -1,4 +1,4 @@
-import { FC } from 'react';
+import { FC, useCallback } from 'react';
 import clsx from 'clsx';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
@@ -9,6 +9,7 @@ export interface AnalyticsBreakdownItem {
 
 // A metric as the analytics endpoints return it
 export interface AnalyticsMetric {
+  key?: string;
   label: string;
   data: Array<{ total: string | number; date: string }>;
   percentageChange?: number;
@@ -19,7 +20,30 @@ export interface AnalyticsMetric {
   breakdowns?: AnalyticsBreakdownItem[];
   total?: string;
   previous?: { total: string; from: string; to: string };
+  curve?: Array<{ position: number; value: number }>;
 }
+
+// Names in the user's language: a metric by its machine name, the name of a
+// split or of its parts by the English text the provider sends
+export const useAnalyticsLabel = () => {
+  const t = useT();
+  return useCallback(
+    (text: string, key?: string) =>
+      key
+        ? t(`analytics_metric_${key}`, text)
+        : t(
+            `analytics_text_${String(text)
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_')
+              .replace(/^_+|_+$/g, '')}`,
+            text
+          ),
+    [t]
+  );
+};
+
+// A metric drawn along a video (audience retention) has no total to show
+export const isCurve = (metric: AnalyticsMetric) => !!metric.curve?.length;
 
 // A metric with a point per day can drive the chart, a period total can't
 export const isSeries = (metric: AnalyticsMetric) =>
@@ -78,6 +102,7 @@ const TileContext: FC<{ metric: AnalyticsMetric; value: number }> = ({
   value,
 }) => {
   const t = useT();
+  const label = useAnalyticsLabel();
   const previous = metric.previous ? Number(metric.previous.total) : 0;
 
   if (metric.previous && previous) {
@@ -134,7 +159,7 @@ const TileContext: FC<{ metric: AnalyticsMetric; value: number }> = ({
   )[0];
   if (biggest && sum) {
     const share = Math.round(((Number(biggest.total) || 0) / sum) * 100);
-    return <>{`${biggest.label} ${share}%`}</>;
+    return <>{`${label(biggest.label)} ${share}%`}</>;
   }
 
   return null;
@@ -148,6 +173,7 @@ export const MetricTile: FC<{
   onClick?: () => void;
   className?: string;
 }> = ({ metric, selected, onClick, className: extraClassName }) => {
+  const label = useAnalyticsLabel();
   const value = metricTotal(metric);
   const className = clsx(
     extraClassName,
@@ -159,7 +185,7 @@ export const MetricTile: FC<{
   const content = (
     <>
       <div className="text-[12px] font-[500] uppercase tracking-[0.04em] text-textItemBlur truncate">
-        {metric.label}
+        {label(metric.label, metric.key)}
       </div>
       <div
         className="text-[26px] leading-[32px] font-[600] tabular-nums"

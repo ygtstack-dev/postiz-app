@@ -10,11 +10,16 @@ import {
   AnalyticsMetric,
   MetricTile,
   formatMetric,
+  isCurve,
   isSeries,
   metricTotal,
+  useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 import { BreakdownPanels } from '@gitroom/frontend/components/platform-analytics/analytics.breakdowns';
-import { AnalyticsChart } from '@gitroom/frontend/components/platform-analytics/analytics.chart';
+import {
+  AnalyticsChart,
+  CurveChart,
+} from '@gitroom/frontend/components/platform-analytics/analytics.chart';
 
 // Headline numbers of a post, the rest in one line under them
 const MAX_TILES = 4;
@@ -24,6 +29,7 @@ export const StatisticsModal: FC<{
 }> = (props) => {
   const { postId } = props;
   const t = useT();
+  const label = useAnalyticsLabel();
   const fetch = useFetch();
   const [dateRange, setDateRange] = useState(7);
 
@@ -63,10 +69,16 @@ export const StatisticsModal: FC<{
     ];
   }, [t]);
 
-  const metrics: AnalyticsMetric[] = useMemo(
+  const all: AnalyticsMetric[] = useMemo(
     () => (Array.isArray(analyticsData) ? analyticsData : []),
     [analyticsData]
   );
+  // a metric along the video gets its own chart instead of a number
+  const metrics = useMemo(
+    () => all.filter((metric) => !isCurve(metric)),
+    [all]
+  );
+  const curves = useMemo(() => all.filter((metric) => isCurve(metric)), [all]);
   const series = metrics.find((metric) => isSeries(metric));
 
   const isLoading = isLoadingStatistics || isLoadingAnalytics;
@@ -130,7 +142,9 @@ export const StatisticsModal: FC<{
                 <div className="flex flex-wrap gap-x-[20px] gap-y-[6px] text-[14px]">
                   {metrics.slice(MAX_TILES).map((metric) => (
                     <div key={metric.label} className="flex gap-[6px]">
-                      <span className="text-textItemBlur">{metric.label}</span>
+                      <span className="text-textItemBlur">
+                        {label(metric.label, metric.key)}
+                      </span>
                       <span className="font-[500] tabular-nums">
                         {formatMetric(metricTotal(metric), metric)}
                       </span>
@@ -144,6 +158,14 @@ export const StatisticsModal: FC<{
                   <AnalyticsChart metric={series} className="h-[220px]" />
                 </div>
               )}
+              {curves.map((curve) => (
+                <div
+                  key={curve.key || curve.label}
+                  className="p-[16px] bg-newTableHeader border border-newTableBorder rounded-[12px]"
+                >
+                  <CurveChart metric={curve} className="h-[220px]" />
+                </div>
+              ))}
             </div>
           )}
 
