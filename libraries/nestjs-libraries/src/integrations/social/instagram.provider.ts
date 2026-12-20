@@ -1745,6 +1745,7 @@ export class InstagramProvider
         media_product_type === 'STORY'
           ? {
               metric: 'navigation',
+              key: 'story_navigation',
               by: 'story_navigation_action_type',
               label: 'Story Navigation',
               names: {
@@ -1758,6 +1759,7 @@ export class InstagramProvider
           ? undefined
           : {
               metric: 'profile_activity',
+              key: 'profile_activity',
               by: 'action_type',
               label: 'Profile Activity',
               names: {
@@ -1799,60 +1801,77 @@ export class InstagramProvider
           : metric.total_value?.value;
         if (value === undefined) continue;
 
+        let key = '';
         let label = '';
         let total = value;
         let average = false;
 
         switch (metric.name) {
           case 'views':
+            key = 'views';
             label = 'Views';
             break;
           case 'reach':
+            key = 'reach';
             label = 'Reach';
             break;
           case 'engagement':
+            key = 'engagement';
             label = 'Engagement';
             break;
           case 'saved':
+            key = 'saves';
             label = 'Saves';
             break;
           case 'likes':
+            key = 'likes';
             label = 'Likes';
             break;
           case 'comments':
+            key = 'comments';
             label = 'Comments';
             break;
           case 'shares':
+            key = 'shares';
             label = 'Shares';
             break;
           case 'reposts':
+            key = 'reposts';
             label = 'Reposts';
             break;
           case 'total_interactions':
+            key = 'interactions';
             label = 'Interactions';
             break;
           case 'follows':
+            key = 'follows';
             label = 'Follows';
             break;
           case 'profile_visits':
+            key = 'profile_visits';
             label = 'Profile Visits';
             break;
           case 'replies':
+            key = 'replies';
             label = 'Replies';
             break;
           case 'navigation':
+            key = 'story_navigation';
             label = 'Story Navigation';
             break;
           // Watch times come in milliseconds
           case 'ig_reels_avg_watch_time':
+            key = 'average_watch_time_seconds';
             label = 'Average Seconds Watched';
             total = Math.round(Number(value) / 1000);
             break;
           case 'ig_reels_video_view_total_time':
+            key = 'watch_time_minutes';
             label = 'Minutes Watched';
             total = Math.round(Number(value) / 60000);
             break;
           case 'reels_skip_rate':
+            key = 'skip_rate';
             label = 'Skip Rate';
             average = true;
             break;
@@ -1860,6 +1879,7 @@ export class InstagramProvider
 
         if (label) {
           result.push({
+            key,
             label,
             percentageChange: 0,
             ...(average ? { average } : {}),
@@ -1883,6 +1903,7 @@ export class InstagramProvider
         let card = result.find((p) => p.label === split.label);
         if (!card) {
           card = {
+            key: split.key,
             label: split.label,
             percentageChange: 0,
             data: [

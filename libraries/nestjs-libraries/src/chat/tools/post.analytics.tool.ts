@@ -55,6 +55,12 @@ If the post is published but Postiz does not know its id on the platform, the re
           .object({
             analytics: z.array(
               z.object({
+                key: z
+                  .string()
+                  .optional()
+                  .describe(
+                    'The machine-readable metric name, the same on every platform that has it (views, average_watch_time_seconds, audience_retention...)'
+                  ),
                 label: z.string().describe('The metric name'),
                 percentageChange: z.number(),
                 total: z
@@ -115,6 +121,21 @@ If the post is published but Postiz does not know its id on the platform, the re
                     date: z.string(),
                   })
                 ),
+                curve: z
+                  .array(
+                    z.object({
+                      position: z
+                        .number()
+                        .describe(
+                          'How far into the video, 0 to 1 of its length'
+                        ),
+                      value: z.number(),
+                    })
+                  )
+                  .optional()
+                  .describe(
+                    'Values along the video instead of data points, for example the share of the viewers still watching (audience_retention)'
+                  ),
               })
             ),
             post: z
@@ -159,6 +180,7 @@ If the post is published but Postiz does not know its id on the platform, the re
         return {
           output: {
             analytics: analytics.map((p) => ({
+              ...(p.key ? { key: p.key } : {}),
               label: p.label || '',
               percentageChange: p.percentageChange || 0,
               ...(p.total !== undefined ? { total: String(p.total) } : {}),
@@ -190,6 +212,14 @@ If the post is published but Postiz does not know its id on the platform, the re
                 total: String(d.total ?? ''),
                 date: String(d.date),
               })),
+              ...(p.curve?.length
+                ? {
+                    curve: p.curve.map((c) => ({
+                      position: Number(c.position),
+                      value: Number(c.value),
+                    })),
+                  }
+                : {}),
             })),
             // the fields postsListTool gives, for the analytics widget to show
             // which post it is

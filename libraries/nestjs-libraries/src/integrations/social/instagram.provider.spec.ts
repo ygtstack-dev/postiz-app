@@ -298,3 +298,50 @@ describe('InstagramProvider stories', () => {
     expect(meta.published).toHaveLength(0);
   });
 });
+
+describe('InstagramProvider post analytics keys', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('names every metric of a Reel for machines', async () => {
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get('fields') === 'media_product_type') {
+        return new Response(JSON.stringify({ media_product_type: 'REELS' }), {
+          status: 200,
+        });
+      }
+      const names = (url.searchParams.get('metric') || '').split(',');
+      return new Response(
+        JSON.stringify({
+          data: names.map((name) => ({ name, values: [{ value: 1200 }] })),
+        }),
+        { status: 200 }
+      );
+    }) as any;
+
+    const metrics = await new InstagramProvider().postAnalytics(
+      'ig-1',
+      'token',
+      'media-1',
+      7
+    );
+
+    expect(metrics.map((metric) => metric.key)).toEqual([
+      'views',
+      'reach',
+      'saves',
+      'likes',
+      'comments',
+      'shares',
+      'reposts',
+      'interactions',
+      'average_watch_time_seconds',
+      'watch_time_minutes',
+      'skip_rate',
+    ]);
+  });
+});

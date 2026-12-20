@@ -83,6 +83,7 @@ export interface AnalyticsBreakdown {
 }
 
 export interface AnalyticsData {
+  key?: string; // Machine-readable name of the metric, the same on every platform that has it (views, average_watch_time_seconds...)
   label: string;
   data: Array<{ total: string; date: string }>;
   percentageChange: number;
@@ -93,6 +94,7 @@ export interface AnalyticsData {
   breakdowns?: AnalyticsBreakdown[]; // The metric split by a dimension (content type, reaction...), shown inside its card
   total?: string; // The period value, set by the analytics service from data and aggregation
   previous?: { total: string; from: string; to: string }; // The same metric over the previous period of the same length, when the provider loads it
+  curve?: Array<{ position: number; value: number }>; // Values along a video, position 0-1 of its length (audience retention): drawn as a line, data stays empty
 }
 
 
