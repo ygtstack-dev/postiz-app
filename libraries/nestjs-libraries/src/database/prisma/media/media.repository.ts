@@ -271,11 +271,12 @@ export class MediaRepository {
     });
   }
 
-  markDetached(org: string, ids: string[]) {
+  // a tool attaches a file under an id of its own, its path names it then
+  markDetached(org: string, ids: string[], paths: string[]) {
     return this._media.model.media.updateMany({
       where: {
         organizationId: org,
-        id: { in: ids },
+        OR: [{ id: { in: ids } }, { path: { in: paths } }],
         deletedAt: null,
       },
       data: {
@@ -330,11 +331,11 @@ export class MediaRepository {
     return [...sets, ...signatures].map((template) => template.content);
   }
 
-  deletedMedia(org: string, ids: string[]) {
+  deletedMedia(org: string, ids: string[], paths: string[] = []) {
     return this._media.model.media.findMany({
       where: {
         organizationId: org,
-        id: { in: ids },
+        OR: [{ id: { in: ids } }, { path: { in: paths } }],
         deletedAt: { not: null },
       },
       select: {
@@ -360,12 +361,24 @@ export class MediaRepository {
   }
 
   // every post of the organization, deleted ones too, whose media, settings
-  // or text has the media, and whether a set or a signature still has it
+  // or text has the media, whether a set or a signature still has it, and
+  // the media as it is now
   async mediaUses(org: string, media: { id: string; path: string }) {
     const has = (field: string) =>
       [media.id, media.path].map((key) => ({ [field]: { contains: key } }));
 
-    const [posts, sets, signatures] = await Promise.all([
+    const [current, posts, sets, signatures] = await Promise.all([
+      this._media.model.media.findFirst({
+        where: {
+          id: media.id,
+          organizationId: org,
+        },
+        select: {
+          createdAt: true,
+          detachedAt: true,
+          deletedAt: true,
+        },
+      }),
       this._post.model.post.findMany({
         where: {
           organizationId: org,
@@ -388,6 +401,6 @@ export class MediaRepository {
       }),
     ]);
 
-    return { posts, templates: sets + signatures };
+    return { media: current, posts, templates: sets + signatures };
   }
 }

@@ -19,9 +19,29 @@ jest.mock('@gitroom/nestjs-libraries/upload/custom.upload.validation', () => ({
   getMaxSize: () => 0,
   uploadStreamToStorage: jest.fn(),
 }));
+// the lock of the media cleanup, with SET NX the way Redis answers it
+const mockRedis = new Map<string, string>();
 jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
-  ioRedis: {},
+  ioRedis: {
+    set: async (key: string, value: string, ...options: unknown[]) => {
+      if (options.includes('NX') && mockRedis.has(key)) {
+        return null;
+      }
+      mockRedis.set(key, value);
+      return 'OK';
+    },
+    get: async (key: string) => mockRedis.get(key) ?? null,
+    del: async (key: string) => Number(mockRedis.delete(key)),
+  },
 }));
+jest.mock('@gitroom/helpers/utils/timer', () => ({
+  timer: () => new Promise((resolve) => setImmediate(resolve)),
+}));
+const ticks = async (count = 10) => {
+  for (let i = 0; i < count; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+};
 jest.mock('@gitroom/nestjs-libraries/openai/openai.service', () => ({
   OpenaiService: class {},
 }));
@@ -78,12 +98,18 @@ const matches = (record: any, where: any = {}): boolean =>
 const table = (rows: any[]) => ({
   rows,
   findMany: jest.fn(async ({ where, take, orderBy }: any = {}) => {
-    const found = rows.filter((row) => matches(row, where));
+    const found = rows
+      .filter((row) => matches(row, where))
+      .map((row) => ({ ...row }));
     const [field] = Object.keys(orderBy || {});
     if (field) {
       found.sort((a, b) => (a[field] < b[field] ? -1 : 1));
     }
     return take ? found.slice(0, take) : found;
+  }),
+  findFirst: jest.fn(async ({ where }: any) => {
+    const row = rows.find((one) => matches(one, where));
+    return row ? { ...row } : null;
   }),
   findUnique: jest.fn(
     async ({ where }: any) => rows.find((row) => matches(row, where)) || null
@@ -211,6 +237,7 @@ const removed = () => mockStorage.removeFile.mock.calls.map(([path]) => path);
 
 describe('MediaService published media cleanup', () => {
   beforeEach(() => {
+    mockRedis.clear();
     mockStorage.removeFile.mockReset().mockResolvedValue(undefined);
     mockStorage.fileSize.mockReset().mockResolvedValue(1000);
   });
@@ -396,7 +423,7 @@ describe('MediaService published media cleanup', () => {
       media: [episode],
       posts: [post({ image: uses(episode) })],
       cleanups: [
-        cleanup({ lastRunAt: new Date(Date.now() - 2 * 60 * 60 * 1000) }),
+        cleanup({ lastRunAt: new Date(Date.now() - 23.5 * 60 * 60 * 1000) }),
       ],
     });
 
@@ -404,7 +431,7 @@ describe('MediaService published media cleanup', () => {
     expect(deleted()).toEqual([]);
 
     db.mediaCleanup.rows[0].lastRunAt = new Date(
-      Date.now() - 25 * 60 * 60 * 1000
+      Date.now() - (24 * 60 - 5) * 60 * 1000
     );
     await service.cleanupPublishedMedia();
     expect(deleted()).toEqual(['episode']);
@@ -445,6 +472,94 @@ describe('MediaService published media cleanup', () => {
 
     expect(removed()).toEqual([]);
     expect(deleted()).toEqual([]);
+  });
+
+  it('keeps a file a save puts in a queued post while the cleanup waits for it', async () => {
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    let save!: () => void;
+    const saving = service.holdMediaCleanup(
+      'org-a',
+      () => new Promise<void>((resolve) => (save = resolve))
+    );
+
+    const cleaning = service.cleanupPublishedMedia();
+    await ticks();
+    db.post.rows.push(post({ state: 'QUEUE', image: uses(episode) }));
+    save();
+    await Promise.all([saving, cleaning]);
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('lets a save wait until the cleanup removed the file it looks at', async () => {
+    const episode = media('episode');
+    const { service, db } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    const events: string[] = [];
+    mockStorage.removeFile.mockImplementation(async () => {
+      events.push('removed');
+    });
+    let saving: Promise<void> | undefined;
+    const read = db.post.findMany.getMockImplementation()!;
+    db.post.findMany.mockImplementation(async (query: any) => {
+      if (!query.take && !saving) {
+        saving = service.holdMediaCleanup('org-a', async () => {
+          events.push('saved');
+        });
+        await ticks();
+      }
+      return read(query);
+    });
+
+    await service.cleanupPublishedMedia();
+    await saving;
+
+    expect(events).toEqual(['removed', 'saved']);
+  });
+
+  it('waits the days from a file taken out of its post while the cleanup ran', async () => {
+    const episode = media('episode', { detachedAt: daysAgo(5) });
+    const { service, db, deleted } = setup({ media: [episode] });
+    const read = db.post.findMany.getMockImplementation()!;
+    db.post.findMany.mockImplementationOnce(async (query: any) => {
+      const found = await read(query);
+      db.media.rows[0].detachedAt = new Date();
+      return found;
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('marks a file taken out of a post by its id or by its path', async () => {
+    const byId = media('by-id');
+    const byPath = media('by-path');
+    const untouched = media('untouched');
+    const ofOrgB = media('of-org-b', {
+      organizationId: 'org-b',
+      path: byPath.path,
+    });
+    const { service, db } = setup({ media: [byId, byPath, untouched, ofOrgB] });
+
+    await service.markDetached(
+      'org-a',
+      ['by-id', 'agent-own-id'],
+      [byPath.path]
+    );
+
+    const detached = db.media.rows
+      .filter((row) => row.detachedAt)
+      .map((row) => row.id);
+    expect(detached).toEqual(['by-id', 'by-path']);
   });
 
   it('leaves the file of a media the library deleted while the cleanup ran', async () => {
@@ -704,6 +819,24 @@ describe('MediaService.unavailableMedia', () => {
 
     expect(
       await service.unavailableMedia('org-a', ['gone', 'kept', 'live', 'other'])
+    ).toEqual(['gone']);
+  });
+
+  it('names a deleted media a post names only by its path', async () => {
+    const gone = media('gone', { deletedAt: daysAgo(1) });
+    const kept = media('kept', { deletedAt: daysAgo(1) });
+    const live = media('live');
+    mockStorage.fileSize.mockImplementation(async (path: string) =>
+      path === kept.path ? 10 : undefined
+    );
+    const { service } = setup({ media: [gone, kept, live] });
+
+    expect(
+      await service.unavailableMedia(
+        'org-a',
+        ['agent-own-id'],
+        [gone.path, kept.path, live.path]
+      )
     ).toEqual(['gone']);
   });
 

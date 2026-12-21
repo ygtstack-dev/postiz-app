@@ -18,6 +18,7 @@ import { TemporalService } from 'nestjs-temporal-core';
 import { TypedSearchAttributes } from '@temporalio/common';
 import { organizationId } from '@gitroom/nestjs-libraries/temporal/temporal.search.attribute';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import { timer } from '@gitroom/helpers/utils/timer';
 import { MediaProcessorJob } from '@gitroom/nestjs-libraries/upload/media.processor.interface';
 import { extname } from 'path';
 import { randomBytes } from 'crypto';
@@ -30,9 +31,16 @@ import {
 
 const CLEANUP_PAGE = 20;
 const CLEANUP_POSTS_PAGE = 500;
-// an organization is cleaned once a day; the workflow looks every hour, so a
-// little less than a day keeps it from slipping an hour each day
-const CLEANUP_EVERY = 23 * 60 * 60 * 1000;
+// an organization is cleaned once a day: the workflow looks every hour, the
+// ten minutes let the look a day later find it due even when it came early
+const CLEANUP_EVERY = (24 * 60 - 10) * 60 * 1000;
+// a save of the posts and a deletion of the cleanup take turns per
+// organization; both are short, the lock outlives a holder that died
+const MEDIA_LOCK_SECONDS = 30;
+const MEDIA_LOCK_WAIT = (MEDIA_LOCK_SECONDS + 5) * 1000;
+const MEDIA_LOCK_POLL = 50;
+// the cleanup pauses after each file so a save waiting for the lock gets it
+const CLEANUP_PAUSE = 100;
 
 // published: the posts using the file were published, deleted: they were all
 // deleted, detached: an edit took it out of its post, unattached: no post
@@ -134,12 +142,16 @@ export class MediaService {
   // Media deleted from the library whose file is gone too, as the media
   // cleanup leaves them; a deleted media keeps its file otherwise, and a
   // storage that can't look at its files is trusted
-  async unavailableMedia(org: string, ids: string[]) {
-    if (!ids.length || !this.storage.fileSize) {
+  async unavailableMedia(org: string, ids: string[], paths: string[] = []) {
+    if ((!ids.length && !paths.length) || !this.storage.fileSize) {
       return [];
     }
     const unavailable: string[] = [];
-    for (const media of await this._mediaRepository.deletedMedia(org, ids)) {
+    for (const media of await this._mediaRepository.deletedMedia(
+      org,
+      ids,
+      paths
+    )) {
       const size = await this.storage
         .fileSize(media.path)
         .catch((): undefined => undefined);
@@ -194,8 +206,59 @@ export class MediaService {
     };
   }
 
-  markDetached(org: string, ids: string[]) {
-    return this._mediaRepository.markDetached(org, ids);
+  markDetached(org: string, ids: string[], paths: string[]) {
+    return this._mediaRepository.markDetached(org, ids, paths);
+  }
+
+  // Runs a save of the organization's posts while the media cleanup can't
+  // delete one of its files: the cleanup would not see the post it adds. A
+  // save never fails for the lock, it runs anyway when it can't get it.
+  async holdMediaCleanup<T>(org: string, run: () => Promise<T>) {
+    const token = await this.lockMediaCleanup(org);
+    try {
+      return await run();
+    } finally {
+      await this.unlockMediaCleanup(org, token);
+    }
+  }
+
+  private async lockMediaCleanup(org: string) {
+    const token = makeId(20);
+    const until = Date.now() + MEDIA_LOCK_WAIT;
+    try {
+      while (
+        !(await ioRedis.set(
+          `media_cleanup_lock:${org}`,
+          token,
+          'EX',
+          MEDIA_LOCK_SECONDS,
+          'NX'
+        ))
+      ) {
+        if (Date.now() > until) {
+          console.error(`The media cleanup lock of ${org} stayed taken`);
+          return null;
+        }
+        await timer(MEDIA_LOCK_POLL);
+      }
+      return token;
+    } catch (err) {
+      console.error(
+        `Could not take the media cleanup lock of ${org}:`,
+        (err as Error)?.message
+      );
+      return null;
+    }
+  }
+
+  private async unlockMediaCleanup(org: string, token: string | null) {
+    try {
+      if (token && (await ioRedis.get(`media_cleanup_lock:${org}`)) === token) {
+        await ioRedis.del(`media_cleanup_lock:${org}`);
+      }
+    } catch (err) {
+      /** it ends with its time **/
+    }
   }
 
   // One page of the organizations that turned the cleanup on and were not
@@ -222,9 +285,8 @@ export class MediaService {
       : null;
   }
 
-  // the row goes first: a file left behind only wastes space, a row without
-  // its file would be a broken item in the media library. The uses are read
-  // again right before, a post may have taken the file since
+  // each file under the lock a save of the posts takes too, a file it can't
+  // lock waits for the next run
   private async cleanupOrganizationMedia(
     org: string,
     days: number,
@@ -236,30 +298,68 @@ export class MediaService {
       if (media.kind === 'unattached' && !unattached) {
         continue;
       }
-      const { posts, templates } = await this._mediaRepository.mediaUses(
-        org,
-        media
-      );
-      const kind = templates ? null : this.cleanupKind(media, posts, days);
-      if (
-        !kind ||
-        (kind === 'unattached' && !unattached) ||
-        !(await this._mediaRepository.softDeleteCleanedMedia(org, media.id))
-      ) {
+      const token = await this.lockMediaCleanup(org);
+      if (!token) {
         continue;
       }
-      deleted++;
       try {
-        await this.storage.removeFile(media.path);
-        bytes += media.bytes;
-      } catch (err) {
-        console.error(
-          `Could not remove the file of cleaned media ${media.id}:`,
-          (err as Error)?.message
-        );
+        const freed = await this.cleanupFile(org, media, days, unattached);
+        if (freed !== null) {
+          deleted++;
+          bytes += freed;
+        }
+      } finally {
+        await this.unlockMediaCleanup(org, token);
       }
+      await timer(CLEANUP_PAUSE);
     }
     await this._mediaRepository.recordCleanup(org, deleted, bytes);
+  }
+
+  // the uses and the media are read again, a post may have taken the file
+  // or an edit taken it out since. The row goes first: a file left behind
+  // only wastes space, a row without its file would be a broken item in the
+  // media library. Returns the bytes freed, or null when the file stays.
+  private async cleanupFile(
+    org: string,
+    media: CleanupMedia & { bytes: number },
+    days: number,
+    unattached: boolean
+  ) {
+    const {
+      media: current,
+      posts,
+      templates,
+    } = await this._mediaRepository.mediaUses(org, media);
+    if (!current || current.deletedAt || templates) {
+      return null;
+    }
+    const kind = this.cleanupKind(
+      {
+        ...media,
+        createdAt: current.createdAt,
+        detachedAt: current.detachedAt,
+      },
+      posts,
+      days
+    );
+    if (
+      !kind ||
+      (kind === 'unattached' && !unattached) ||
+      !(await this._mediaRepository.softDeleteCleanedMedia(org, media.id))
+    ) {
+      return null;
+    }
+    try {
+      await this.storage.removeFile(media.path);
+      return media.bytes;
+    } catch (err) {
+      console.error(
+        `Could not remove the file of cleaned media ${media.id}:`,
+        (err as Error)?.message
+      );
+      return 0;
+    }
   }
 
   // The files of the organization its posts no longer need, with why, the

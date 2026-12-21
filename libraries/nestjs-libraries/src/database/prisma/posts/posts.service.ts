@@ -1336,28 +1336,12 @@ export class PostsService {
 
     // a file the media cleanup removed can't be published again, the post is
     // refused before anything is saved
-    const mediaIds = [
-      ...new Set(
-        body.posts.flatMap((post) =>
-          (post.value || []).flatMap((value) =>
-            (value.image || []).map((image) => image?.id).filter(Boolean)
-          )
-        )
-      ),
-    ];
-    if (
-      mediaIds.length &&
-      (await this._mediaService.unavailableMedia(orgId, mediaIds)).length
-    ) {
-      throw new HttpException(
-        {
-          code: 'media_deleted',
-          message:
-            'A file of this post was deleted from the media library. Remove it and choose the file again.',
-        },
-        400
-      );
-    }
+    const media = this.filesOf(
+      body.posts.flatMap((post) =>
+        (post.value || []).flatMap((value) => value.image || [])
+      )
+    );
+    await this.refuseDeletedMedia(orgId, media);
 
     // an automation of another organization or platform is never attached,
     // and one that was deleted since the editor loaded the post is removed
@@ -1414,18 +1398,29 @@ export class PostsService {
         content: removeLinks ? stripLinks(updateContent[i]) : updateContent[i],
       }));
 
-      const { posts } = await this._postRepository.createOrUpdatePost(
-        body.type,
+      // the media cleanup may have removed a file since the check above, and
+      // waits until the post is saved to look at its files again
+      const { posts } = await this._mediaService.holdMediaCleanup(
         orgId,
-        body.type === 'now'
-          ? dayjs().format('YYYY-MM-DDTHH:mm:00')
-          : post.date || body.date,
-        post,
-        body.tags,
-        creationMethod,
-        body.inter,
-        keepGroup,
-        batchId
+        async () => {
+          await this.refuseDeletedMedia(
+            orgId,
+            this.filesOf((post.value || []).flatMap((p) => p.image || []))
+          );
+          return this._postRepository.createOrUpdatePost(
+            body.type,
+            orgId,
+            body.type === 'now'
+              ? dayjs().format('YYYY-MM-DDTHH:mm:00')
+              : post.date || body.date,
+            post,
+            body.tags,
+            creationMethod,
+            body.inter,
+            keepGroup,
+            batchId
+          );
+        }
       );
 
       if (!posts?.length) {
@@ -1446,23 +1441,28 @@ export class PostsService {
       );
 
       // the media cleanup counts the days of a file taken out from now; a
-      // file still in a post of this save is not taken out
-      const detached = [
-        ...new Set(
-          previousImages.flatMap((previous) => {
+      // file still in a post of this save, by its id or its path, is not
+      const detached = this.filesOf(
+        previousImages
+          .flatMap((previous) => {
             try {
-              return (JSON.parse(previous.image || '[]') as { id?: string }[])
-                .map((image) => image?.id)
-                .filter((id): id is string => !!id && !mediaIds.includes(id));
+              return JSON.parse(previous.image || '[]') as {
+                id?: string;
+                path?: string;
+              }[];
             } catch (err) {
               return [];
             }
           })
-        ),
-      ];
-      if (detached.length) {
+          .filter(
+            (image) =>
+              !media.ids.includes(image?.id as string) &&
+              !media.paths.includes(image?.path as string)
+          )
+      );
+      if (detached.ids.length || detached.paths.length) {
         await this._mediaService
-          .markDetached(orgId, detached)
+          .markDetached(orgId, detached.ids, detached.paths)
           .catch((err) =>
             console.error('Could not mark the files taken out of a post', err)
           );
@@ -1485,6 +1485,38 @@ export class PostsService {
     }
 
     return postList;
+  }
+
+  // the ids and the paths of the files of a post; a tool attaches a file under
+  // an id of its own, only its path names it then
+  private filesOf(images: ({ id?: string; path?: string } | null)[]) {
+    const unique = (values: (string | undefined)[]) => [
+      ...new Set(values.filter((value): value is string => !!value)),
+    ];
+    return {
+      ids: unique(images.map((image) => image?.id)),
+      paths: unique(images.map((image) => image?.path)),
+    };
+  }
+
+  private async refuseDeletedMedia(
+    orgId: string,
+    files: { ids: string[]; paths: string[] }
+  ) {
+    if (
+      (files.ids.length || files.paths.length) &&
+      (await this._mediaService.unavailableMedia(orgId, files.ids, files.paths))
+        .length
+    ) {
+      throw new HttpException(
+        {
+          code: 'media_deleted',
+          message:
+            'A file of this post was deleted from the media library. Remove it and choose the file again.',
+        },
+        400
+      );
+    }
   }
 
   // Update ONLY the provider settings of a not-yet-published post (scheduled or

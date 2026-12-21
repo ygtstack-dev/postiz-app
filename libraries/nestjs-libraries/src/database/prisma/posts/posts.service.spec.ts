@@ -279,21 +279,43 @@ describe('PostsService.createPost with media deleted from the library', () => {
       ],
     } as any);
 
-  const setup = (unavailable: string[]) => {
-    const createOrUpdatePost = jest.fn().mockResolvedValue({ posts: [] });
+  const setup = (unavailable: string[], ...later: string[][]) => {
+    let held = false;
+    const saved: boolean[] = [];
+    const createOrUpdatePost = jest.fn(async () => {
+      saved.push(held);
+      return { posts: [] };
+    });
     const unavailableMedia = jest.fn().mockResolvedValue(unavailable);
+    later.forEach((answer) => unavailableMedia.mockResolvedValueOnce(answer));
+    const holdMediaCleanup = jest.fn(
+      async (org: string, run: () => Promise<unknown>) => {
+        held = true;
+        try {
+          return await run();
+        } finally {
+          held = false;
+        }
+      }
+    );
     const service = new PostsService(
       { createOrUpdatePost } as any,
       { getSocialIntegration: () => ({}) } as any,
       {} as any,
-      { unavailableMedia } as any,
+      { unavailableMedia, holdMediaCleanup } as any,
       {} as any,
       {} as any,
       {} as any,
       {} as any,
       {} as any
     );
-    return { service, createOrUpdatePost, unavailableMedia };
+    return {
+      service,
+      createOrUpdatePost,
+      unavailableMedia,
+      holdMediaCleanup,
+      saved,
+    };
   };
 
   it('refuses a post with a file the media cleanup removed', async () => {
@@ -307,7 +329,11 @@ describe('PostsService.createPost with media deleted from the library', () => {
       )
       .catch((e) => e);
 
-    expect(unavailableMedia).toHaveBeenCalledWith('org-1', ['m-1']);
+    expect(unavailableMedia).toHaveBeenCalledWith(
+      'org-1',
+      ['m-1'],
+      ['https://app.example/uploads/a.mp4']
+    );
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(400);
     expect(err.getResponse()).toEqual(
@@ -326,6 +352,43 @@ describe('PostsService.createPost with media deleted from the library', () => {
     );
 
     expect(createOrUpdatePost).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the post while the media cleanup of the organization waits', async () => {
+    const { service, holdMediaCleanup, saved } = setup([]);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'm-1', path: 'https://app.example/uploads/a.mp4' }]),
+      'API' as any
+    );
+
+    expect(holdMediaCleanup).toHaveBeenCalledWith(
+      'org-1',
+      expect.any(Function)
+    );
+    expect(saved).toEqual([true]);
+  });
+
+  it('refuses the post when the cleanup removed its file while it waited', async () => {
+    const { service, createOrUpdatePost, unavailableMedia } = setup(
+      ['m-1'],
+      []
+    );
+
+    const err: any = await service
+      .createPost(
+        'org-1',
+        body([{ id: 'm-1', path: 'https://app.example/uploads/a.mp4' }]),
+        'API' as any
+      )
+      .catch((e) => e);
+
+    expect(unavailableMedia).toHaveBeenCalledTimes(2);
+    expect(err.getResponse()).toEqual(
+      expect.objectContaining({ code: 'media_deleted' })
+    );
+    expect(createOrUpdatePost).not.toHaveBeenCalled();
   });
 });
 
@@ -463,6 +526,7 @@ describe('PostsService.createPost taking files out of a post', () => {
     const media = {
       unavailableMedia: jest.fn().mockResolvedValue([]),
       markDetached: jest.fn().mockResolvedValue(1),
+      holdMediaCleanup: (org: string, run: () => Promise<unknown>) => run(),
     };
     const service = new PostsService(
       repository as any,
@@ -493,7 +557,53 @@ describe('PostsService.createPost taking files out of a post', () => {
     );
 
     expect(repository.postsImages).toHaveBeenCalledWith('org-1', ['post-1']);
-    expect(media.markDetached).toHaveBeenCalledWith('org-1', ['old']);
+    expect(media.markDetached).toHaveBeenCalledWith(
+      'org-1',
+      ['old'],
+      [file('old').path]
+    );
+  });
+
+  it('marks a file a tool attached under its own id by its path', async () => {
+    const { service, media } = setup([
+      {
+        id: 'post-1',
+        image: JSON.stringify([{ id: 'x1Ab9', path: file('old').path }]),
+      },
+    ]);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'post-1', image: [{ id: 'k7Lm2', path: file('new').path }] },
+      ]),
+      'API' as any
+    );
+
+    expect(media.markDetached).toHaveBeenCalledWith(
+      'org-1',
+      ['x1Ab9'],
+      [file('old').path]
+    );
+  });
+
+  it('marks no file a tool attached again under a new id', async () => {
+    const { service, media } = setup([
+      {
+        id: 'post-1',
+        image: JSON.stringify([{ id: 'x1Ab9', path: file('kept').path }]),
+      },
+    ]);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'post-1', image: [{ id: 'q3Zt8', path: file('kept').path }] },
+      ]),
+      'API' as any
+    );
+
+    expect(media.markDetached).not.toHaveBeenCalled();
   });
 
   it('marks no file moved to another post of the thread or of a new post', async () => {

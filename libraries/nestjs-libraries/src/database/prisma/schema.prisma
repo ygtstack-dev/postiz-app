@@ -812,8 +812,9 @@ model Sets {
   @@index([organizationId])
 }
 
-// Daily deletion of the files of published posts, off until an
-// organization turns it on in its settings
+// Daily deletion of the files no post needs any more (published, in
+// deleted posts or taken out of their post), off until an organization turns
+// it on in its settings
 model MediaCleanup {
   organizationId  String       @id
   enabled         Boolean      @default(false)
