@@ -1,5 +1,6 @@
 import { Global, Injectable, Module, OnModuleInit } from '@nestjs/common';
 import { TemporalService } from 'nestjs-temporal-core';
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 
 @Injectable()
 export class InfiniteWorkflowRegister implements OnModuleInit {
@@ -26,14 +27,8 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
       } catch (err) {}
 
       // the daily media cleanup only ran a day after it was turned on, the
-      // hourly one replaces it
-      try {
-        await this._temporalService.client
-          ?.getRawClient()
-          ?.workflow?.getHandle('media-cleanup-workflow')
-          .terminate('replaced by media-cleanup-workflow-v2');
-      } catch (err) {}
-
+      // hourly one replaces it; the daily one stops only once the hourly runs
+      let hourly = false;
       try {
         await this._temporalService.client
           ?.getRawClient()
@@ -41,7 +36,25 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
             workflowId: 'media-cleanup-workflow-v2',
             taskQueue: 'main',
           });
-      } catch (err) {}
+        hourly = true;
+      } catch (err) {
+        hourly = err instanceof WorkflowExecutionAlreadyStartedError;
+        if (!hourly) {
+          console.error(
+            'Could not start media-cleanup-workflow-v2:',
+            (err as Error)?.message
+          );
+        }
+      }
+
+      if (hourly) {
+        try {
+          await this._temporalService.client
+            ?.getRawClient()
+            ?.workflow?.getHandle('media-cleanup-workflow')
+            .terminate('replaced by media-cleanup-workflow-v2');
+        } catch (err) {}
+      }
     }
   }
 }

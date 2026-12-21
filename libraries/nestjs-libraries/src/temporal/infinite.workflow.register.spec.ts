@@ -1,3 +1,4 @@
+import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 import { InfiniteWorkflowRegister } from '@gitroom/nestjs-libraries/temporal/infinite.workflow.register';
 
 jest.mock('nestjs-temporal-core', () => ({ TemporalService: class {} }));
@@ -5,8 +6,10 @@ jest.mock('nestjs-temporal-core', () => ({ TemporalService: class {} }));
 describe('InfiniteWorkflowRegister', () => {
   const runCron = process.env.RUN_CRON;
 
-  const setup = (terminate = jest.fn().mockResolvedValue(undefined)) => {
-    const start = jest.fn().mockResolvedValue({});
+  const setup = (
+    terminate = jest.fn().mockResolvedValue(undefined),
+    start = jest.fn().mockResolvedValue({})
+  ) => {
     const getHandle = jest.fn().mockReturnValue({ terminate });
     const register = new InfiniteWorkflowRegister({
       client: { getRawClient: () => ({ workflow: { start, getHandle } }) },
@@ -41,6 +44,47 @@ describe('InfiniteWorkflowRegister', () => {
     );
     expect(getHandle).toHaveBeenCalledWith('media-cleanup-workflow');
     expect(terminate).toHaveBeenCalledTimes(1);
+    const started = start.mock.calls.findIndex(
+      ([type]) => type === 'mediaCleanupWorkflowV2'
+    );
+    expect(start.mock.invocationCallOrder[started]).toBeLessThan(
+      terminate.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('stops the daily cleanup when the hourly one already runs', async () => {
+    const start = jest.fn(async (type: string) => {
+      throw new WorkflowExecutionAlreadyStartedError(
+        'Workflow execution already started',
+        type,
+        type
+      );
+    });
+    const { register, terminate } = setup(undefined, start);
+
+    await register.onModuleInit();
+
+    expect(terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the daily cleanup and says why when the hourly one could not start', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const start = jest.fn(async (type: string) => {
+      if (type === 'mediaCleanupWorkflowV2') {
+        throw new Error('Temporal is unavailable');
+      }
+      return {};
+    });
+    const { register, terminate } = setup(undefined, start);
+
+    await register.onModuleInit();
+
+    expect(terminate).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('media-cleanup-workflow-v2'),
+      'Temporal is unavailable'
+    );
+    error.mockRestore();
   });
 
   it('starts the hourly cleanup when the daily one is already gone', async () => {
