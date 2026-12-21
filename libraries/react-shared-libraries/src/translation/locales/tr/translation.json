@@ -1391,9 +1391,9 @@
   "analytics_curve_position": "Videonun {{value}} noktası",
   "analytics_curve_end": "Sonda {{value}}",
   "media_cleanup": "Medya temizliği",
-  "media_cleanup_enabled": "Yayımlanan gönderilerin dosyalarını sil",
-  "media_cleanup_description": "Günde bir kez, aşağıdaki gün sayısı kadar önce yayımlanmış gönderilerin dosyaları sunucudan silinir ve medya kütüphanesinden kaldırılır. Hiçbir gönderinin kullanmadığı dosyalar ile sırada, hatalı ya da taslak bir gönderinin, bir setin veya bir imzanın hâlâ kullandığı dosyalar korunur.",
-  "media_cleanup_days": "Yayından sonra geçecek gün",
+  "media_cleanup_enabled": "Gönderilerin artık kullanmadığı dosyaları sil",
+  "media_cleanup_description": "Günde bir kez, bir dosya son gönderisi yayımlandıktan ya da silindikten veya bir düzenleme onu gönderisinden çıkardıktan aşağıdaki gün sayısı kadar sonra sunucudan silinir ve medya kütüphanesinden kaldırılır. Sırada, hatalı, taslak ya da tekrarlanan bir gönderinin, bir setin veya bir imzanın kullandığı dosyalar her zaman korunur.",
+  "media_cleanup_days": "Dosyaya gerek kalmadıktan sonra geçecek gün",
   "media_cleanup_preview": "Şimdi çalışsa: {{files}} dosya, {{size}}",
   "media_cleanup_last_run": "Son çalışma {{date}}: {{files}} dosya silindi, {{size}} yer açıldı",
   "media_cleanup_never_ran": "Henüz çalışmadı",
@@ -1403,5 +1403,12 @@
   "analytics_channel_videos": "Kanaldaki videolar",
   "analytics_channel_videos_error": "Videolar yüklenemedi. Birkaç dakika sonra yeniden deneyin.",
   "analytics_channel_videos_empty": "Bu dönemde kanalda yayımlanmış video yok.",
-  "analytics_channel_videos_open": "Aç"
+  "analytics_channel_videos_open": "Aç",
+  "media_cleanup_unattached": "Hiçbir gönderide kullanılmamış yüklemeleri de sil",
+  "media_cleanup_unattached_description": "Medya kütüphanesine yüklenip hiçbir gönderiye eklenmemiş dosyalar, yüklendikten yukarıdaki gün sayısı kadar sonra silinir.",
+  "media_cleanup_group_published": "Yayımlanmış gönderiler: {{files}} dosya, {{size}}",
+  "media_cleanup_group_deleted": "Silinmiş gönderiler: {{files}} dosya, {{size}}",
+  "media_cleanup_group_detached": "Gönderiden çıkarılanlar: {{files}} dosya, {{size}}",
+  "media_cleanup_group_unattached": "Hiç kullanılmamış yüklemeler: {{files}} dosya, {{size}}",
+  "media_cleanup_group_unattached_off": "Hiç kullanılmamış yüklemeler, yukarıdaki seçenek kapalıyken silinmez: {{files}} dosya, {{size}}"
 }

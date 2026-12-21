@@ -12,15 +12,23 @@ import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 interface MediaCleanup {
   enabled: boolean;
   days: number;
+  unattached: boolean;
   lastRunAt: string | null;
   lastDeleted: number;
   lastFreedBytes: number;
   totalFreedBytes: number;
 }
 
-interface MediaCleanupPreview {
+interface MediaCleanupTotal {
   count: number;
   bytes: number;
+}
+
+interface MediaCleanupPreview extends MediaCleanupTotal {
+  groups: Record<
+    'published' | 'deleted' | 'detached' | 'unattached',
+    MediaCleanupTotal
+  >;
 }
 
 export const useMediaCleanup = () => {
@@ -93,14 +101,24 @@ const MediaCleanupComponent = () => {
     );
     return () => clearTimeout(timer);
   }, [days, data]);
-  const { data: preview } = useMediaCleanupPreview(previewDays);
+  const { data: preview, mutate: mutatePreview } =
+    useMediaCleanupPreview(previewDays);
 
   const save = useCallback(
-    async (change: { enabled?: boolean; days?: number }) => {
+    async (change: {
+      enabled?: boolean;
+      days?: number;
+      unattached?: boolean;
+    }) => {
       if (!data) {
         return;
       }
-      const body = { enabled: data.enabled, days: data.days, ...change };
+      const body = {
+        enabled: data.enabled,
+        days: data.days,
+        unattached: data.unattached,
+        ...change,
+      };
       const response = await fetch('/media/cleanup', {
         method: 'PUT',
         body: JSON.stringify(body),
@@ -114,9 +132,13 @@ const MediaCleanupComponent = () => {
         return;
       }
       mutate(await response.json());
+      // the total counts the unused uploads only while they are cleaned
+      if (change.unattached !== undefined) {
+        mutatePreview();
+      }
       toaster.show(t('settings_updated', 'Settings updated'), 'success');
     },
-    [data, fetch, mutate, toaster, t]
+    [data, fetch, mutate, mutatePreview, toaster, t]
   );
 
   const saveDays = useCallback(() => {
@@ -152,12 +174,15 @@ const MediaCleanupComponent = () => {
       <div className="flex items-center justify-between gap-[24px]">
         <div className="flex flex-col flex-1">
           <div className="text-[14px]">
-            {t('media_cleanup_enabled', 'Delete the files of published posts')}
+            {t(
+              'media_cleanup_enabled',
+              'Delete the files posts no longer need'
+            )}
           </div>
           <div className="text-[12px] text-textItemBlur">
             {t(
               'media_cleanup_description',
-              'Once a day, the files of posts published the days below ago are deleted from the server and removed from the media library. Files no post uses, and files a scheduled, failed or draft post, a set or a signature still uses, are kept.'
+              'Once a day, a file is deleted from the server and removed from the media library the days below after its last post was published or deleted, or after an edit took it out of its post. Files a scheduled, failed, draft or repeating post, a set or a signature uses are always kept.'
             )}
           </div>
         </div>
@@ -167,14 +192,14 @@ const MediaCleanupComponent = () => {
           fill={true}
           label={t(
             'media_cleanup_enabled',
-            'Delete the files of published posts'
+            'Delete the files posts no longer need'
           )}
         />
       </div>
       <div className="flex items-center justify-between gap-[24px]">
         <div className="flex flex-col flex-1">
           <div className="text-[14px]">
-            {t('media_cleanup_days', 'Days after publishing')}
+            {t('media_cleanup_days', 'Days after a file is no longer needed')}
           </div>
           <div className="text-[12px] text-textItemBlur">
             {preview
@@ -192,7 +217,10 @@ const MediaCleanupComponent = () => {
             min={1}
             max={365}
             step={1}
-            aria-label={t('media_cleanup_days', 'Days after publishing')}
+            aria-label={t(
+              'media_cleanup_days',
+              'Days after a file is no longer needed'
+            )}
             className="h-full w-full bg-transparent outline-none px-[16px] text-[14px] text-textColor"
             value={days}
             onChange={(event) => setDays(event.target.value)}
@@ -205,6 +233,84 @@ const MediaCleanupComponent = () => {
           />
         </div>
       </div>
+      <div className="flex items-center justify-between gap-[24px]">
+        <div className="flex flex-col flex-1">
+          <div className="text-[14px]">
+            {t(
+              'media_cleanup_unattached',
+              'Also delete uploads no post ever used'
+            )}
+          </div>
+          <div className="text-[12px] text-textItemBlur">
+            {t(
+              'media_cleanup_unattached_description',
+              'Files uploaded to the media library and never attached to a post are deleted the days above after their upload.'
+            )}
+          </div>
+        </div>
+        <Slider
+          value={data.unattached ? 'on' : 'off'}
+          onChange={(value) => save({ unattached: value === 'on' })}
+          fill={true}
+          label={t(
+            'media_cleanup_unattached',
+            'Also delete uploads no post ever used'
+          )}
+        />
+      </div>
+      {!!preview?.groups && (
+        <div className="flex flex-col gap-[4px] text-[12px] text-textItemBlur">
+          <div>
+            {t(
+              'media_cleanup_group_published',
+              'Published posts: {{files}} files, {{size}}',
+              {
+                files: preview.groups.published.count,
+                size: formatSize(preview.groups.published.bytes),
+              }
+            )}
+          </div>
+          <div>
+            {t(
+              'media_cleanup_group_deleted',
+              'Deleted posts: {{files}} files, {{size}}',
+              {
+                files: preview.groups.deleted.count,
+                size: formatSize(preview.groups.deleted.bytes),
+              }
+            )}
+          </div>
+          <div>
+            {t(
+              'media_cleanup_group_detached',
+              'Taken out of a post: {{files}} files, {{size}}',
+              {
+                files: preview.groups.detached.count,
+                size: formatSize(preview.groups.detached.bytes),
+              }
+            )}
+          </div>
+          <div>
+            {data.unattached
+              ? t(
+                  'media_cleanup_group_unattached',
+                  'Never used in a post: {{files}} files, {{size}}',
+                  {
+                    files: preview.groups.unattached.count,
+                    size: formatSize(preview.groups.unattached.bytes),
+                  }
+                )
+              : t(
+                  'media_cleanup_group_unattached_off',
+                  'Never used in a post, kept while the option above is off: {{files}} files, {{size}}',
+                  {
+                    files: preview.groups.unattached.count,
+                    size: formatSize(preview.groups.unattached.bytes),
+                  }
+                )}
+          </div>
+        </div>
+      )}
       <div className="flex flex-col gap-[4px] text-[12px] text-textItemBlur">
         <div>
           {data.lastRunAt
