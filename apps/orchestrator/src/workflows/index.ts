@@ -25,3 +25,4 @@ export * from './encrypt.tokens.workflow';
 export * from './automation.workflow';
 export * from './automation.cleanup.workflow';
 export * from './media.cleanup.workflow';
+export * from './media.cleanup.workflow.v2';

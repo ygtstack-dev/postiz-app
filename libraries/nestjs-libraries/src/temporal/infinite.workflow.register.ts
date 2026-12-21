@@ -25,11 +25,20 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
           });
       } catch (err) {}
 
+      // the daily media cleanup only ran a day after it was turned on, the
+      // hourly one replaces it
       try {
         await this._temporalService.client
           ?.getRawClient()
-          ?.workflow?.start('mediaCleanupWorkflow', {
-            workflowId: 'media-cleanup-workflow',
+          ?.workflow?.getHandle('media-cleanup-workflow')
+          .terminate('replaced by media-cleanup-workflow-v2');
+      } catch (err) {}
+
+      try {
+        await this._temporalService.client
+          ?.getRawClient()
+          ?.workflow?.start('mediaCleanupWorkflowV2', {
+            workflowId: 'media-cleanup-workflow-v2',
             taskQueue: 'main',
           });
       } catch (err) {}
