@@ -241,6 +241,9 @@ model Media {
   thumbnailTimestamp Int?
   status             String              @default("ready")
   processingError    String?
+  // When an edit took the file out of a post, the media cleanup counts its
+  // days from then
+  detachedAt         DateTime?
   organization       Organization        @relation(fields: [organizationId], references: [id])
   agencies           SocialMediaAgency[]
   userPicture        User[]
@@ -815,6 +818,8 @@ model MediaCleanup {
   organizationId  String       @id
   enabled         Boolean      @default(false)
   days            Int          @default(3)
+  // also the uploads no post ever used, counted from their upload
+  unattached      Boolean      @default(false)
   lastRunAt       DateTime?
   lastDeleted     Int          @default(0)
   lastFreedBytes  BigInt       @default(0)

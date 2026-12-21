@@ -1389,6 +1389,11 @@ export class PostsService {
       ) {
         throw new NotFoundException('Post not found');
       }
+      // the files the edit takes out of these posts, read before they change
+      const previousImages = postIds.length
+        ? await this._postRepository.postsImages(orgId, postIds)
+        : [];
+
       const provider = this._integrationManager.getSocialIntegration(
         (post.settings as any)?.__type
       );
@@ -1439,6 +1444,29 @@ export class PostsService {
       await this.detachStaleAnchors(
         posts.filter((p) => existingIds.includes(p.id))
       );
+
+      // the media cleanup counts the days of a file taken out from now; a
+      // file still in a post of this save is not taken out
+      const detached = [
+        ...new Set(
+          previousImages.flatMap((previous) => {
+            try {
+              return (JSON.parse(previous.image || '[]') as { id?: string }[])
+                .map((image) => image?.id)
+                .filter((id): id is string => !!id && !mediaIds.includes(id));
+            } catch (err) {
+              return [];
+            }
+          })
+        ),
+      ];
+      if (detached.length) {
+        await this._mediaService
+          .markDetached(orgId, detached)
+          .catch((err) =>
+            console.error('Could not mark the files taken out of a post', err)
+          );
+      }
 
       if (body.type !== 'update') {
         this.startWorkflow(

@@ -61,6 +61,9 @@ const matches = (record: any, where: any = {}): boolean =>
       if ('gt' in rule) {
         return record[field] > rule.gt;
       }
+      if ('lte' in rule) {
+        return record[field] !== null && record[field] <= rule.lte;
+      }
       if ('in' in rule) {
         return rule.in.includes(record[field]);
       }
@@ -114,6 +117,7 @@ const table = (rows: any[]) => ({
     const created = {
       enabled: false,
       days: 3,
+      unattached: false,
       lastRunAt: null,
       lastDeleted: 0,
       lastFreedBytes: BigInt(0),
@@ -130,7 +134,9 @@ const media = (id: string, overrides: Record<string, unknown> = {}) => ({
   organizationId: 'org-a',
   path: `https://app.example/uploads/2026/12/01/${id}.mp4`,
   fileSize: 0,
+  createdAt: daysAgo(30),
   deletedAt: null as Date | null,
+  detachedAt: null as Date | null,
   userPicture: [] as unknown[],
   agencies: [] as unknown[],
   oauthApps: [] as unknown[],
@@ -159,6 +165,7 @@ const cleanup = (overrides: Record<string, unknown> = {}) => ({
   organizationId: 'org-a',
   enabled: true,
   days: 3,
+  unattached: false,
   lastRunAt: null as Date | null,
   lastDeleted: 0,
   lastFreedBytes: BigInt(0),
@@ -292,7 +299,7 @@ describe('MediaService published media cleanup', () => {
     expect(deleted()).toEqual(['episode']);
   });
 
-  it('keeps a media no post that used it was ever published with', async () => {
+  it('deletes the file of posts deleted days ago before they were published', async () => {
     const episode = media('episode');
     const { service, deleted } = setup({
       media: [episode],
@@ -305,8 +312,102 @@ describe('MediaService published media cleanup', () => {
 
     await service.cleanupPublishedMedia();
 
+    expect(removed()).toEqual([episode.path]);
+    expect(deleted()).toEqual(['episode']);
+  });
+
+  it('waits the days from the deletion of a post that was never published', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [
+        post({ image: uses(episode), state: 'QUEUE', deletedAt: daysAgo(2) }),
+        post({ image: uses(episode), state: 'DRAFT', deletedAt: daysAgo(9) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+
     expect(removed()).toEqual([]);
     expect(deleted()).toEqual([]);
+  });
+
+  it('deletes a file taken out of its post days ago', async () => {
+    const replaced = media('replaced', { detachedAt: daysAgo(4) });
+    const { service, deleted } = setup({ media: [replaced] });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([replaced.path]);
+    expect(deleted()).toEqual(['replaced']);
+  });
+
+  it('waits the days from when a file was taken out of its post', async () => {
+    const recent = media('recent', { detachedAt: daysAgo(2) });
+    const published = media('published', { detachedAt: daysAgo(1) });
+    const { service, deleted } = setup({
+      media: [recent, published],
+      posts: [post({ image: uses(published), publishDate: daysAgo(10) })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('keeps a file taken out of a post while a live post or a template uses it', async () => {
+    const queued = media('queued', { detachedAt: daysAgo(9) });
+    const template = media('template', { detachedAt: daysAgo(9) });
+    const { service, deleted } = setup({
+      media: [queued, template],
+      posts: [post({ image: uses(queued), state: 'QUEUE' })],
+      sets: [{ organizationId: 'org-a', content: uses(template) }],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('deletes an upload no post ever used only when the organization asked for it', async () => {
+    const old = media('old', { createdAt: daysAgo(10) });
+    const fresh = media('fresh', { createdAt: daysAgo(2) });
+    const avatar = media('avatar', { userPicture: [{ id: 'user-1' }] });
+    const template = media('template');
+    const { service, deleted } = setup({
+      media: [old, fresh, avatar, template],
+      signatures: [
+        { organizationId: 'org-a', deletedAt: null, content: uses(template) },
+      ],
+      cleanups: [cleanup({ unattached: true })],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([old.path]);
+    expect(deleted()).toEqual(['old']);
+  });
+
+  it('cleans an organization once a day', async () => {
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+      cleanups: [
+        cleanup({ lastRunAt: new Date(Date.now() - 2 * 60 * 60 * 1000) }),
+      ],
+    });
+
+    await service.cleanupPublishedMedia();
+    expect(deleted()).toEqual([]);
+
+    db.mediaCleanup.rows[0].lastRunAt = new Date(
+      Date.now() - 25 * 60 * 60 * 1000
+    );
+    await service.cleanupPublishedMedia();
+    expect(deleted()).toEqual(['episode']);
   });
 
   it('counts the days from when the post was really published', async () => {
@@ -488,16 +589,52 @@ describe('MediaService published media cleanup', () => {
       ],
     });
 
-    expect(await service.previewCleanup('org-a')).toEqual({
-      count: 2,
-      bytes: 2300,
-    });
-    expect(await service.previewCleanup('org-a', 10)).toEqual({
-      count: 1,
-      bytes: 300,
-    });
+    expect(await service.previewCleanup('org-a')).toEqual(
+      expect.objectContaining({ count: 2, bytes: 2300 })
+    );
+    expect(await service.previewCleanup('org-a', 10)).toEqual(
+      expect.objectContaining({ count: 1, bytes: 300 })
+    );
     expect(removed()).toEqual([]);
     expect(deleted()).toEqual([]);
+  });
+
+  it('previews each kind of file, and the unused uploads only when they are cleaned', async () => {
+    mockStorage.fileSize.mockResolvedValue(100);
+    const published = media('published');
+    const deletedPost = media('deleted-post');
+    const replaced = media('replaced', { detachedAt: daysAgo(4) });
+    const library = media('library', { createdAt: daysAgo(10) });
+    const { service, db } = setup({
+      media: [published, deletedPost, replaced, library],
+      posts: [
+        post({ image: uses(published) }),
+        post({
+          image: uses(deletedPost),
+          state: 'QUEUE',
+          deletedAt: daysAgo(5),
+        }),
+      ],
+    });
+
+    const groups = {
+      published: { count: 1, bytes: 100 },
+      deleted: { count: 1, bytes: 100 },
+      detached: { count: 1, bytes: 100 },
+      unattached: { count: 1, bytes: 100 },
+    };
+    expect(await service.previewCleanup('org-a')).toEqual({
+      count: 3,
+      bytes: 300,
+      groups,
+    });
+
+    db.mediaCleanup.rows[0].unattached = true;
+    expect(await service.previewCleanup('org-a')).toEqual({
+      count: 4,
+      bytes: 400,
+      groups,
+    });
   });
 
   it('reads the posts, sets and signatures once for all the files', async () => {
@@ -521,6 +658,7 @@ describe('MediaService published media cleanup', () => {
     expect(await service.getCleanup('org-a')).toEqual({
       enabled: false,
       days: 3,
+      unattached: false,
       lastRunAt: null,
       lastDeleted: 0,
       lastFreedBytes: 0,
@@ -528,10 +666,19 @@ describe('MediaService published media cleanup', () => {
     });
     expect(
       await service.saveCleanup('org-a', { enabled: true, days: 7 })
-    ).toEqual(expect.objectContaining({ enabled: true, days: 7 }));
-    expect(await service.getCleanup('org-a')).toEqual(
-      expect.objectContaining({ enabled: true, days: 7 })
+    ).toEqual(
+      expect.objectContaining({ enabled: true, days: 7, unattached: false })
     );
+    expect(
+      await service.saveCleanup('org-a', {
+        enabled: true,
+        days: 7,
+        unattached: true,
+      })
+    ).toEqual(expect.objectContaining({ unattached: true }));
+    expect(
+      await service.saveCleanup('org-a', { enabled: false, days: 7 })
+    ).toEqual(expect.objectContaining({ enabled: false, unattached: true }));
   });
 });
 
@@ -578,6 +725,9 @@ describe('MediaCleanupDto', () => {
   it('takes a switch and a number of days', async () => {
     expect(await errorsOf({ enabled: true, days: 3 })).toEqual([]);
     expect(await errorsOf({ enabled: false, days: 365 })).toEqual([]);
+    expect(
+      await errorsOf({ enabled: true, days: 3, unattached: true })
+    ).toEqual([]);
   });
 
   it('refuses no days, a fraction, more than a year and a text switch', async () => {
@@ -585,5 +735,8 @@ describe('MediaCleanupDto', () => {
     expect(await errorsOf({ enabled: true, days: 1.5 })).toEqual(['days']);
     expect(await errorsOf({ enabled: true, days: 366 })).toEqual(['days']);
     expect(await errorsOf({ enabled: 'yes', days: 3 })).toEqual(['enabled']);
+    expect(
+      await errorsOf({ enabled: true, days: 3, unattached: 'yes' })
+    ).toEqual(['unattached']);
   });
 });

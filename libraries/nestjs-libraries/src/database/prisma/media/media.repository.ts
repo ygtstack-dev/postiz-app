@@ -195,7 +195,10 @@ export class MediaRepository {
     });
   }
 
-  saveCleanup(org: string, data: { enabled: boolean; days: number }) {
+  saveCleanup(
+    org: string,
+    data: { enabled: boolean; days: number; unattached?: boolean }
+  ) {
     return this._mediaCleanup.model.mediaCleanup.upsert({
       where: {
         organizationId: org,
@@ -208,13 +211,15 @@ export class MediaRepository {
     });
   }
 
-  cleanupOrganizations(take: number, cursor?: string) {
+  // the organizations not cleaned since `due`
+  cleanupOrganizations(take: number, due: Date, cursor?: string) {
     return this._mediaCleanup.model.mediaCleanup.findMany({
       where: {
         enabled: true,
         organization: {
           deletedAt: null,
         },
+        OR: [{ lastRunAt: null }, { lastRunAt: { lte: due } }],
         ...(cursor ? { organizationId: { gt: cursor } } : {}),
       },
       orderBy: {
@@ -223,6 +228,7 @@ export class MediaRepository {
       select: {
         organizationId: true,
         days: true,
+        unattached: true,
       },
       take,
     });
@@ -259,6 +265,21 @@ export class MediaRepository {
         id: true,
         path: true,
         fileSize: true,
+        createdAt: true,
+        detachedAt: true,
+      },
+    });
+  }
+
+  markDetached(org: string, ids: string[]) {
+    return this._media.model.media.updateMany({
+      where: {
+        organizationId: org,
+        id: { in: ids },
+        deletedAt: null,
+      },
+      data: {
+        detachedAt: new Date(),
       },
     });
   }

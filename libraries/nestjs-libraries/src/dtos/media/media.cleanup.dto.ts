@@ -9,6 +9,10 @@ export class MediaCleanupDto {
   @Min(1)
   @Max(365)
   days: number;
+
+  @IsOptional()
+  @IsBoolean()
+  unattached?: boolean;
 }
 
 export class MediaCleanupPreviewDto {

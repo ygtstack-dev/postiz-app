@@ -928,6 +928,22 @@ export class PostsRepository {
     });
   }
 
+  postsImages(orgId: string, ids: string[]) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        id: {
+          in: ids,
+        },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        image: true,
+      },
+    });
+  }
+
   async createOrUpdatePost(
     state: 'draft' | 'schedule' | 'now' | 'update',
     orgId: string,

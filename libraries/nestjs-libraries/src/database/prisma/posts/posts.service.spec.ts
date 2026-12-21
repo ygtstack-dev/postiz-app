@@ -428,3 +428,94 @@ describe('PostsService.uploadCaptions language', () => {
     expect(languageOf(upload)).toBe('de');
   });
 });
+
+describe('PostsService.createPost taking files out of a post', () => {
+  const file = (id: string) => ({
+    id,
+    path: `https://app.example/uploads/2026/12/20/${id}.mp4`,
+  });
+  const body = (
+    value: { id: string; image: { id: string; path: string }[] }[]
+  ) =>
+    ({
+      type: 'update',
+      shortLink: false,
+      date: '2026-12-21T10:00:00',
+      tags: [],
+      posts: [
+        {
+          integration: { id: 'channel-1' },
+          settings: { __type: 'youtube' },
+          value: value.map((one) => ({ ...one, content: 'Bölüm 12' })),
+        },
+      ],
+    } as any);
+
+  const setup = (stored: { id: string; image: string }[]) => {
+    const repository = {
+      countPostsOfOtherOrganizations: jest.fn().mockResolvedValue(0),
+      postsImages: jest.fn().mockResolvedValue(stored),
+      createOrUpdatePost: jest.fn().mockResolvedValue({
+        posts: [{ id: 'post-1', content: 'Bölüm 12', state: 'QUEUE' }],
+      }),
+      getAnchoredCommentsForPost: jest.fn().mockResolvedValue([]),
+    };
+    const media = {
+      unavailableMedia: jest.fn().mockResolvedValue([]),
+      markDetached: jest.fn().mockResolvedValue(1),
+    };
+    const service = new PostsService(
+      repository as any,
+      { getSocialIntegration: () => ({}) } as any,
+      {} as any,
+      media as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    return { service, repository, media };
+  };
+
+  it('marks the files an edit takes out of a post', async () => {
+    const { service, repository, media } = setup([
+      {
+        id: 'post-1',
+        image: JSON.stringify([file('old'), file('kept')]),
+      },
+    ]);
+
+    await service.createPost(
+      'org-1',
+      body([{ id: 'post-1', image: [file('kept'), file('new')] }]),
+      'API' as any
+    );
+
+    expect(repository.postsImages).toHaveBeenCalledWith('org-1', ['post-1']);
+    expect(media.markDetached).toHaveBeenCalledWith('org-1', ['old']);
+  });
+
+  it('marks no file moved to another post of the thread or of a new post', async () => {
+    const { service, repository, media } = setup([
+      { id: 'post-1', image: JSON.stringify([file('moved')]) },
+    ]);
+
+    await service.createPost(
+      'org-1',
+      body([
+        { id: 'post-1', image: [] },
+        { id: 'post-2', image: [file('moved')] },
+      ]),
+      'API' as any
+    );
+    await service.createPost(
+      'org-1',
+      body([{ id: '', image: [file('new')] }]),
+      'API' as any
+    );
+
+    expect(repository.postsImages).toHaveBeenCalledTimes(1);
+    expect(media.markDetached).not.toHaveBeenCalled();
+  });
+});
