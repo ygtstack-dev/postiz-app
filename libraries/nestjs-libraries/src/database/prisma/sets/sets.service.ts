@@ -81,9 +81,16 @@ export class SetsService {
                   400
                 );
               }
+              // the editor saves a link nobody filled in as "", in a request
+              // that means a post without a link preview
+              const { url, ...settings } = channel.settings || {};
               return {
                 ...post,
-                settings: { ...channel.settings, ...post.settings },
+                settings: {
+                  ...settings,
+                  ...(url ? { url } : {}),
+                  ...post.settings,
+                },
               };
             }),
           }

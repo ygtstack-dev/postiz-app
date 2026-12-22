@@ -137,7 +137,7 @@ describe('Public API sets, captions and channel videos', () => {
     validatePosts: jest.fn(),
     createPost: jest.fn(),
     createPostOnce: jest.fn(),
-    movePost: jest.fn(),
+    updatePostDate: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -159,7 +159,7 @@ describe('Public API sets, captions and channel videos', () => {
     posts.validatePosts.mockReset().mockResolvedValue([]);
     posts.createPost.mockReset().mockResolvedValue([{ postId: 'post-1' }]);
     posts.createPostOnce.mockReset();
-    posts.movePost.mockReset().mockResolvedValue({ id: 'post-1' });
+    posts.updatePostDate.mockReset().mockResolvedValue({ postId: 'post-1' });
 
     // the sets of both organizations, filtered the way Prisma filters them
     const matches = (where: any) => (set: any) =>
@@ -488,10 +488,10 @@ describe('Public API sets, captions and channel videos', () => {
   });
 
   it('moves a post of the organization of the key to a real date', async () => {
-    const move = (date: unknown, key?: string) =>
+    const move = (date: unknown, key?: string, timezone?: string) =>
       call(
         '/posts/post-1/date',
-        { method: 'PUT', body: JSON.stringify({ date }) },
+        { method: 'PUT', body: JSON.stringify({ date, timezone }) },
         key
       );
 
@@ -501,17 +501,29 @@ describe('Public API sets, captions and channel videos', () => {
       '2027-W52-4',
       '2027-366',
       '2027-02-31T10:00:00Z',
-      '2027-02-03',
     ]) {
       expect((await move(date, 'key-a')).status).toBe(400);
     }
-    expect(posts.movePost).not.toHaveBeenCalled();
+    expect(
+      (await move('2027-02-03T10:00:00', 'key-a', 'Mars/Olympus')).status
+    ).toBe(400);
+    expect(posts.updatePostDate).not.toHaveBeenCalled();
 
     expect((await move(episode.date, 'key-a')).status).toBe(200);
-    expect(posts.movePost).toHaveBeenCalledWith(
+    expect(posts.updatePostDate).toHaveBeenCalledWith(
       'org-a',
       'post-1',
-      episode.date
+      episode.date,
+      undefined
+    );
+
+    const zone = 'Europe/Istanbul';
+    await move('2027-02-03T21:00:00', 'key-a', zone);
+    expect(posts.updatePostDate).toHaveBeenLastCalledWith(
+      'org-a',
+      'post-1',
+      '2027-02-03T21:00:00',
+      zone
     );
   });
 

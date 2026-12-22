@@ -289,7 +289,11 @@ export class PostsRepository {
     }
   }
 
-  async getPosts(orgId: string, query: GetPostsDto) {
+  async getPosts(
+    orgId: string,
+    query: GetPostsDto,
+    includeAttachments = false
+  ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
     const endDate = dayjs.utc(query.endDate).toDate();
@@ -387,6 +391,7 @@ export class PostsRepository {
     for (const { image, ...row } of list) {
       const post = {
         ...row,
+        ...(includeAttachments ? { image } : {}),
         hasVideo: hasExtension(image, 'mp4'),
         // the stored error stays on the row after a retry succeeds
         error:

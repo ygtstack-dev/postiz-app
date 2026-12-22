@@ -1615,7 +1615,7 @@ describe('PostsService.createPostOnce', () => {
   );
 });
 
-describe('PostsService.movePost', () => {
+describe('PostsService.updatePostDate', () => {
   const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
 
   const setup = (post: Record<string, any> | null) => {
@@ -1666,13 +1666,12 @@ describe('PostsService.movePost', () => {
     };
   };
 
-  it('moves a queued post and answers only with its date and state', async () => {
+  it('moves a queued post and answers only with its id and date', async () => {
     const { service, getPostById, startWorkflow } = setup({});
 
-    expect(await service.movePost('org-1', 'post-1', future)).toEqual({
-      id: 'post-1',
-      publishDate: new Date(future),
-      state: 'QUEUE',
+    expect(await service.updatePostDate('org-1', 'post-1', future)).toEqual({
+      postId: 'post-1',
+      publishDate: future.slice(0, 19),
     });
     expect(getPostById).toHaveBeenCalledWith('post-1', 'org-1');
     expect(startWorkflow).toHaveBeenCalledTimes(1);
@@ -1687,7 +1686,7 @@ describe('PostsService.movePost', () => {
     publishRun.mockResolvedValue(run);
 
     const err: any = await service
-      .movePost('org-1', 'post-1', future)
+      .updatePostDate('org-1', 'post-1', future)
       .catch((e) => e);
 
     expect(err.getStatus()).toBe(503);
@@ -1705,11 +1704,43 @@ describe('PostsService.movePost', () => {
   it('leaves a draft a draft', async () => {
     const { service, changeDate, startWorkflow } = setup({ state: 'DRAFT' });
 
-    expect(await service.movePost('org-1', 'post-1', future)).toMatchObject({
-      state: 'DRAFT',
-    });
-    expect(changeDate.mock.calls[0]).toContain('update');
+    await service.updatePostDate('org-1', 'post-1', future);
+
+    // the date goes in with "draft" set
+    expect(changeDate.mock.calls).toEqual([
+      ['org-1', 'post-1', future, true, 'update'],
+    ]);
     expect(startWorkflow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['2099-07-01T21:00:00', 'Europe/Istanbul', '2099-07-01T18:00:00.000Z'],
+    ['2099-07-01 21:00', 'America/New_York', '2099-07-02T01:00:00.000Z'],
+    ['2099-12-01', 'America/New_York', '2099-12-01T05:00:00.000Z'],
+    ['2099-07-01T21:00:00', undefined, '2099-07-01T21:00:00.000Z'],
+    ['2099-07-01T21:00:00+03:00', undefined, '2099-07-01T18:00:00.000Z'],
+  ])('reads %s in the time zone %s', async (date, timezone, utc) => {
+    const { service, changeDate } = setup({});
+
+    await service.updatePostDate('org-1', 'post-1', date, timezone);
+
+    expect(changeDate.mock.calls[0][2]).toBe(utc);
+  });
+
+  it.each([
+    ['tomorrow', undefined],
+    ['2099-07-01T21:00:00Z', 'Europe/Istanbul'],
+    ['2099-07-01T21:00:00', 'Mars/Olympus'],
+  ])('refuses the date %s in the time zone %s', async (date, timezone) => {
+    const { service, changeDate } = setup({});
+
+    const err: any = await service
+      .updatePostDate('org-1', 'post-1', date, timezone)
+      .catch((e) => e);
+
+    expect(err.getStatus()).toBe(400);
+    expect(err.getResponse().code).toBe('invalid_date');
+    expect(changeDate).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1737,7 +1768,7 @@ describe('PostsService.movePost', () => {
     const { service, changeDate } = setup(post);
 
     const err: any = await service
-      .movePost('org-1', 'post-1', date)
+      .updatePostDate('org-1', 'post-1', date)
       .catch((e) => e);
 
     expect(err.getStatus()).toBe(status);
@@ -1997,6 +2028,87 @@ describe('PostsService.getPosts', () => {
       '{"p":[{"i":"post-1","hasVideo":true}]}'
     );
     expect(await service.getPosts('o', {} as any)).toEqual([{ id: 'post-1' }]);
+  });
+});
+
+describe('PostsService.getPostsPage', () => {
+  const image = JSON.stringify([
+    { id: 'm-1', path: 'https://app/uploads/a.mp4', thumbnail: null },
+  ]);
+  const row = (id: string, day: number) => ({
+    id,
+    image,
+    publishDate: new Date(Date.UTC(2026, 11, day)),
+    intervalInDays: null as number | null,
+    state: 'QUEUE',
+  });
+  const service = () =>
+    new PostsService(
+      new PostsRepository(
+        {
+          model: {
+            post: {
+              findMany: jest.fn(async ({ where, select }: any) =>
+                where.intervalInDays
+                  ? []
+                  : [row('b', 3), row('a', 2)].map((post) =>
+                      select.image ? post : { ...post, image: undefined }
+                    )
+              ),
+            },
+          },
+        } as any,
+        ...(Array(6).fill({}) as [any, any, any, any, any, any])
+      ),
+      ...(Array(11).fill({}) as [
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any
+      ])
+    );
+  const query = { startDate: '2026-12-01', endDate: '2026-12-31' };
+
+  it('gives the files of a post only to who asks for them', async () => {
+    const plain = await service().getPostsPage('o', query as any, 100);
+    expect(plain).toMatchObject({ total: 2, hasMore: false });
+    for (const post of plain.posts) {
+      expect(post).not.toHaveProperty('image');
+      expect(post).not.toHaveProperty('attachments');
+      // only the calendar shows it
+      expect(post).not.toHaveProperty('hasVideo');
+    }
+
+    const { posts } = await service().getPostsPage(
+      'o',
+      { ...query, includeAttachments: true } as any,
+      100
+    );
+    expect(posts.map((post: any) => post.attachments)).toEqual([
+      [{ id: 'm-1', path: 'https://app/uploads/a.mp4' }],
+      [{ id: 'm-1', path: 'https://app/uploads/a.mp4' }],
+    ]);
+    expect(posts[0]).not.toHaveProperty('image');
+    expect(posts[0]).not.toHaveProperty('hasVideo');
+  });
+
+  it('gives a page by date', async () => {
+    expect(
+      await service().getPostsPage('o', { ...query, page: 0 } as any, 1)
+    ).toMatchObject({
+      posts: [{ id: 'a' }],
+      total: 2,
+      page: 0,
+      limit: 1,
+      hasMore: true,
+    });
   });
 });
 

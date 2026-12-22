@@ -31,13 +31,13 @@ import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/po
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
-import { ChangePostDateDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.date.dto';
 import { ChangePostStatusDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.status.dto';
 import { UpdatePostSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.settings.dto';
 import { UpdatePostAttachmentsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.attachments.dto';
 import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
 import { SetsDto } from '@gitroom/nestjs-libraries/dtos/sets/sets.dto';
 import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
+import { UpdatePostDateDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.date.dto';
 import {
   AuthorizationActions,
   Sections,
@@ -229,11 +229,7 @@ export class PublicIntegrationsController {
     @Query() query: GetPostsDto
   ) {
     Sentry.metrics.count('public_api-request', 1);
-    const posts = await this._postsService.getPosts(org.id, query);
-    return {
-      posts,
-      // comments,
-    };
+    return this._postsService.getPostsPage(org.id, query, 100);
   }
 
   @Post('/posts')
@@ -848,6 +844,21 @@ export class PublicIntegrationsController {
     );
   }
 
+  @Put('/posts/:id/date')
+  async updatePostDate(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: UpdatePostDateDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.updatePostDate(
+      org.id,
+      id,
+      body.date,
+      body.timezone
+    );
+  }
+
   @Put('/posts/:id/status')
   async changePostStatus(
     @GetOrgFromRequest() org: Organization,
@@ -856,16 +867,6 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._postsService.changePostStatus(org.id, id, body.status);
-  }
-
-  @Put('/posts/:id/date')
-  async changePostDate(
-    @GetOrgFromRequest() org: Organization,
-    @Param('id') id: string,
-    @Body() body: ChangePostDateDto
-  ) {
-    Sentry.metrics.count('public_api-request', 1);
-    return this._postsService.movePost(org.id, id, body.date);
   }
 
   @Put('/posts/:id/release-id')

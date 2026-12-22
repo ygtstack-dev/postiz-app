@@ -7,6 +7,8 @@ import { TimezoneDto } from '@gitroom/nestjs-libraries/dtos/users/timezone.dto';
 import { OrganizationRepository } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.repository';
 import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { AiSettingsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.repository';
+import { WebhooksRepository } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.repository';
 import {
   ReviewAskDto,
   ReviewAskLinkDto,
@@ -20,7 +22,9 @@ export class UsersService {
     private _usersRepository: UsersRepository,
     private _organizationRepository: OrganizationRepository,
     private _integrationRepository: IntegrationRepository,
-    private _notificationService: NotificationService
+    private _notificationService: NotificationService,
+    private _aiSettingsRepository: AiSettingsRepository,
+    private _webhooksRepository: WebhooksRepository
   ) {}
 
   private readonly _logger = new Logger(UsersService.name);
@@ -145,6 +149,8 @@ export class UsersService {
         }
 
         await this._integrationRepository.deleteIntegrationsForAccount(org.id);
+        await this._aiSettingsRepository.removeKey(org.id);
+        await this._webhooksRepository.deleteWebhooksForAccount(org.id);
         await this._organizationRepository.deleteOrganization(org.id);
       } else {
         await this._organizationRepository.deleteTeamMember(org.id, userId);

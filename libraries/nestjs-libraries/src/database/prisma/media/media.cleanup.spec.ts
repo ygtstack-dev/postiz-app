@@ -104,6 +104,9 @@ const matches = (record: any, where: any = {}): boolean =>
       if ('in' in rule) {
         return rule.in.includes(record[field]);
       }
+      if ('notIn' in rule) {
+        return !rule.notIn.includes(record[field]);
+      }
       if ('not' in rule) {
         return (record[field] ?? null) !== rule.not;
       }
@@ -228,6 +231,7 @@ const setup = (data: {
   signatures?: any[];
   cleanups?: any[];
   integrations?: any[];
+  clippings?: any[];
 }) => {
   const db = {
     media: table(data.media),
@@ -236,6 +240,7 @@ const setup = (data: {
     signatures: table(data.signatures || []),
     mediaCleanup: table(data.cleanups || [cleanup()]),
     integration: table(data.integrations || []),
+    clipping: table(data.clippings || []),
   };
   const repository = new MediaRepository(
     { model: { media: db.media } } as any,
@@ -243,7 +248,8 @@ const setup = (data: {
     { model: { sets: db.sets } } as any,
     { model: { signatures: db.signatures } } as any,
     { model: { mediaCleanup: db.mediaCleanup } } as any,
-    { model: { integration: db.integration } } as any
+    { model: { integration: db.integration } } as any,
+    { model: { clipping: db.clipping } } as any
   );
   const service = new MediaService(
     repository,
@@ -645,6 +651,29 @@ describe('MediaService published media cleanup', () => {
 
     expect(removed()).toEqual([old.path]);
     expect(deleted()).toEqual(['old']);
+  });
+
+  it('keeps a video while clips are cut out of it', async () => {
+    const cut = media('cut', { createdAt: daysAgo(10) });
+    const done = media('done', { createdAt: daysAgo(10) });
+    const { service, db, deleted } = setup({
+      media: [cut, done],
+      clippings: [
+        { organizationId: 'org-a', url: cut.path, status: 'rendering' },
+        { organizationId: 'org-a', url: done.path, status: 'completed' },
+        { organizationId: 'org-a', url: done.path, status: 'failed' },
+      ],
+      cleanups: [cleanup({ unattached: true })],
+    });
+
+    await service.cleanupPublishedMedia();
+    expect(deleted()).toEqual(['done']);
+
+    // one that starts after the list of the files was made
+    db.clipping.findMany.mockResolvedValue([]);
+    db.mediaCleanup.rows[0].lastRunAt = null;
+    await service.cleanupPublishedMedia();
+    expect(deleted()).toEqual(['done']);
   });
 
   it('cleans an organization once a day', async () => {

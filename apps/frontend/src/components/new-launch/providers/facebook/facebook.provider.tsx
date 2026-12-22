@@ -18,6 +18,10 @@ import { FacebookPreview } from '@gitroom/frontend/components/new-launch/provide
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useEffect } from 'react';
 import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
+import {
+  AutoLinkPreviewNote,
+  useAutoLinkPreviewUrl,
+} from '@gitroom/frontend/components/new-launch/providers/link.preview.card';
 
 export const FacebookSettings = () => {
   const t = useT();
@@ -48,6 +52,7 @@ export const FacebookSettings = () => {
   const { value } = useIntegration();
   const postCurrentType = watch('post_type');
   const preset = watch('text_format_preset_id');
+  const autoLink = useAutoLinkPreviewUrl(postCurrentType !== 'story');
 
   // Facebook background presets only render on text-only Page posts (no media).
   const hasMedia = !!value?.some((p) => !!p.image?.length);
@@ -88,11 +93,12 @@ export const FacebookSettings = () => {
         <>
           <Input
             label={t(
-              'facebook_embedded_url',
-              'Embedded URL (only for text Post)'
+              'link_preview_url',
+              'Link preview URL (only for posts without media)'
             )}
             {...register('url')}
           />
+          {autoLink && <AutoLinkPreviewNote />}
           <Input
             label={t(
               'facebook_video_title',
@@ -134,7 +140,7 @@ export const FacebookSettings = () => {
           <Select
             label={t(
               'facebook_background',
-              'Background (applies to text-only posts shorter than 130 characters)'
+              'Background (applies to text-only posts shorter than 130 characters, without a link preview URL)'
             )}
             hideErrors
             {...register('text_format_preset_id')}

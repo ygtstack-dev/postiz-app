@@ -94,6 +94,18 @@ export class WebhooksRepository {
     });
   }
 
+  deleteWebhooksForAccount(orgId: string) {
+    return this._webhooks.model.webhooks.updateMany({
+      where: {
+        organizationId: orgId,
+      },
+      data: {
+        secret: null,
+        deletedAt: new Date(),
+      },
+    });
+  }
+
   async createWebhook(orgId: string, body: WebhooksDto) {
     const { id } = await this._webhooks.model.webhooks.upsert({
       where: {

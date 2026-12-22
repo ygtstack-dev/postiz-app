@@ -270,6 +270,26 @@ describe('SetsService.applySet', () => {
     });
   });
 
+  it('leaves the link field open that is empty in the set, unless the request empties it', async () => {
+    const saved = (url: string) =>
+      JSON.stringify({
+        posts: [{ integration: { id: 'channel-1' }, settings: { url } }],
+      });
+    const settings = async (url: string, own?: Record<string, any>) =>
+      (
+        await setup(saved(url)).applySet('org-1', {
+          setId: 'set-1',
+          posts: [post(own)],
+        })
+      ).posts[0].settings;
+
+    expect(await settings('')).toEqual({});
+    expect(await settings('', { url: '' })).toEqual({ url: '' });
+    expect(await settings('https://example.com')).toEqual({
+      url: 'https://example.com',
+    });
+  });
+
   it('keeps the tags and the short links of the request', async () => {
     expect(
       await setup(set).applySet('org-1', {

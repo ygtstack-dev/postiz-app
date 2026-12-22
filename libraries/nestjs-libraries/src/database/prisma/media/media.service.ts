@@ -157,6 +157,10 @@ export class MediaService {
     return this._mediaRepository.deleteMedia(org, id);
   }
 
+  getMediaByPath(org: string, path: string) {
+    return this._mediaRepository.getMediaByPath(org, path);
+  }
+
   // Media deleted from the library whose file is gone too, as the media
   // cleanup leaves them; a deleted media keeps its file otherwise, also while
   // the storage can't tell

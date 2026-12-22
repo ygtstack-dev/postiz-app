@@ -21,6 +21,11 @@ const cleanupPostSelect = {
   intervalInDays: true,
 } as const;
 
+// the clips are cut out of the file until the clipping is over
+const runningClipping = {
+  status: { notIn: ['completed', 'failed'] },
+};
+
 @Injectable()
 export class MediaRepository {
   constructor(
@@ -29,7 +34,8 @@ export class MediaRepository {
     private _sets: PrismaRepository<'sets'>,
     private _signatures: PrismaRepository<'signatures'>,
     private _mediaCleanup: PrismaRepository<'mediaCleanup'>,
-    private _integration: PrismaRepository<'integration'>
+    private _integration: PrismaRepository<'integration'>,
+    private _clipping: PrismaRepository<'clipping'>
   ) {}
 
   saveFile(org: string, fileName: string, filePath: string, originalName?: string) {
@@ -98,6 +104,24 @@ export class MediaRepository {
         alt: true,
         status: true,
         processingError: true,
+      },
+    });
+  }
+
+  getMediaByPath(org: string, path: string) {
+    return this._media.model.media.findFirst({
+      where: {
+        organizationId: org,
+        path,
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        name: true,
+        originalName: true,
+        path: true,
+        thumbnail: true,
+        status: true,
       },
     });
   }
@@ -329,7 +353,7 @@ export class MediaRepository {
   // what else keeps a file: the content of the sets and live signatures of the
   // organization, and the pictures of its channels
   async organizationKeepers(org: string) {
-    const [sets, signatures, channels] = await Promise.all([
+    const [sets, signatures, channels, clippings] = await Promise.all([
       this._sets.model.sets.findMany({
         where: {
           organizationId: org,
@@ -356,10 +380,20 @@ export class MediaRepository {
           picture: true,
         },
       }),
+      this._clipping.model.clipping.findMany({
+        where: {
+          organizationId: org,
+          ...runningClipping,
+        },
+        select: {
+          url: true,
+        },
+      }),
     ]);
     return [
       ...[...sets, ...signatures].map((template) => template.content),
       ...channels.map((channel) => channel.picture),
+      ...clippings.map((clipping) => clipping.url),
     ];
   }
 
@@ -459,6 +493,12 @@ export class MediaRepository {
         where: {
           deletedAt: null,
           picture: media.path,
+        },
+      }),
+      this._clipping.model.clipping.count({
+        where: {
+          url: media.path,
+          ...runningClipping,
         },
       }),
     ]);

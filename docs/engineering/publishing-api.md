@@ -21,9 +21,9 @@ A key is kept for 24 hours, after that it creates new posts. A request that was 
 
 A post whose media was deleted from the library is refused with 400 `media_deleted`, also when it is put back into the queue. Upload the file again. The captions sent with a post have at most 120 KB on YouTube and 200 KB on Facebook (UTF-8). A larger file can be added to a YouTube video once it is published, up to 500,000 characters.
 
-`setId` in the body starts every post from the settings of the same channel in that set; settings in the request win. The captions file of a set is never used, it belongs to one video. Refusals: 404 `set_not_found`, 400 `set_channel_not_found`.
+`setId` in the body starts every post from the settings of the same channel in that set; settings in the request win. A link field that is empty in the set counts as not set, so the automatic link preview can fill it. The captions file of a set is never used, it belongs to one video. Refusals: 404 `set_not_found`, 400 `set_channel_not_found`.
 
-`PUT /public/v1/posts/:id/date` with `{ "date": "2026-12-24T18:00:00.000Z" }` moves a draft or a scheduled post that goes out in more than a minute. Refusals: 404 `post_not_found`, 409 `post_not_movable`, 400 `date_in_past`. 503 `post_not_scheduled` means that the publishing job could not be moved: the post keeps its old date, send the same request again. The date needs a time (`2026-12-24T18:00:00.000Z`); without a zone it is read as UTC.
+`PUT /public/v1/posts/:id/date` with `{ "date": "2026-12-24T18:00:00.000Z" }` moves a draft or a scheduled post that goes out in more than a minute. Refusals: 404 `post_not_found`, 409 `post_not_movable`, 400 `date_in_past`, 400 `invalid_date` for a date with an offset next to a `timezone`. A malformed date or an unknown time zone is a 400 without a code. 503 `post_not_scheduled` means that the publishing job could not be moved: the post keeps its old date, send the same request again. A date without a zone is read as UTC, one without a time as midnight. With `"timezone": "Europe/Istanbul"` it is the local time there and carries no zone of its own. The answer is `{ "postId", "publishDate" }`, the date in UTC.
 
 ### YouTube settings of this fork
 

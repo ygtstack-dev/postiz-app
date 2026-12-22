@@ -204,6 +204,7 @@ describe('the tools of the in-app assistant', () => {
     },
     organizations: {
       getShortlinkPreference: rows({ shortlink: 'ASK' }),
+      getAutoLinkPreview: rows({ autoLinkPreview: true }),
     },
     apps: {
       getAllThirdPartiesByOrganization: rows([
@@ -354,6 +355,7 @@ describe('the tools of the in-app assistant', () => {
       [
         {
           shortlink: 'ASK',
+          autoLinkPreview: true,
           mediaCleanup: {
             enabled: true,
             days: 3,
