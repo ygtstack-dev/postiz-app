@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
@@ -21,6 +21,7 @@ const mockGoogle = (
     playlistInsert?: () => Response;
     captionsList?: () => Response;
     captionsInsert?: () => Response;
+    media?: { url: string; size: number };
   } = {}
 ) => {
   const calls: Call[] = [];
@@ -32,6 +33,14 @@ const mockGoogle = (
       for await (const chunk of init.body) {
         void chunk;
       }
+    }
+
+    if (overrides.media && url === overrides.media.url) {
+      return method === 'HEAD'
+        ? new Response(null, {
+            headers: { 'content-length': String(overrides.media.size) },
+          })
+        : new Response(Buffer.alloc(overrides.media.size), { status: 206 });
     }
 
     if (url.startsWith('https://www.googleapis.com/upload/youtube/v3/videos')) {
@@ -142,6 +151,78 @@ describe('YoutubeProvider', () => {
       body: JSON.parse(call.body),
     };
   };
+
+  describe('a video of the local storage', () => {
+    const env = {
+      FRONTEND_URL: process.env.FRONTEND_URL,
+      STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+    };
+    const url = 'https://app.example/uploads/2026/12/22/episode.mp4';
+    const uploadedBytes = (calls: Call[]) =>
+      calls
+        .filter((call) => call.url === UPLOAD_URL)
+        .map((call) => call.headers['Content-Range'])
+        .filter((range) => !range.startsWith('bytes */'));
+
+    beforeEach(() => {
+      process.env.FRONTEND_URL = 'https://app.example';
+      process.env.STORAGE_PROVIDER = 'local';
+      mkdirSync(join(directory, '2026/12/22'), { recursive: true });
+      writeFileSync(
+        join(directory, '2026/12/22/episode.mp4'),
+        Buffer.alloc(2048, 1)
+      );
+    });
+
+    afterEach(() => {
+      Object.entries(env).forEach(([key, value]) => {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      });
+    });
+
+    it('is read from the disk and not through the public address', async () => {
+      const calls = mockGoogle();
+      videoPath = url;
+
+      await publish({});
+
+      expect(calls.filter((call) => call.url.startsWith(url))).toEqual([]);
+      expect(uploadedBytes(calls)).toEqual(['bytes 0-2047/2048']);
+    });
+
+    it.each([
+      [
+        'the file is on another machine',
+        () => rmSync(join(directory, '2026'), { recursive: true }),
+      ],
+      [
+        'the storage is not the local one',
+        () => (process.env.STORAGE_PROVIDER = 'cloudflare'),
+      ],
+    ])('is read from its address when %s', async (_name, change) => {
+      const calls = mockGoogle({ media: { url, size: 4096 } });
+      videoPath = url;
+      change();
+
+      await publish({});
+
+      expect(uploadedBytes(calls)).toEqual(['bytes 0-4095/4096']);
+    });
+
+    it('never leaves the upload directory', async () => {
+      const outside = 'https://app.example/uploads/../outside.mp4';
+      const calls = mockGoogle({ media: { url: outside, size: 4096 } });
+      videoPath = outside;
+
+      await publish({});
+
+      expect(uploadedBytes(calls)).toEqual(['bytes 0-4095/4096']);
+    });
+  });
 
   describe('upload fields', () => {
     it('sends the category and languages in the snippet when they are set', async () => {

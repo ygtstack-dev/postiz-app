@@ -864,7 +864,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     const { settings }: { settings: YoutubeSettingsDto } = firstPost;
     const path = firstPost?.media?.[0]?.path!;
-    const videoSize = await this.youtubeMediaSize(path);
+    const videoSize = await this.youtubeMediaSize(this.storedMediaPath(path));
 
     // Start a resumable upload session: nothing exists on the channel until
     // the final byte is received, so nothing here is irreversible yet - the
@@ -1091,7 +1091,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
               pendingData.videoSize
             ) - 1;
           const body = await this.youtubeChunkStream(
-            pendingData.path,
+            this.storedMediaPath(pendingData.path),
             uploaded,
             end
           );

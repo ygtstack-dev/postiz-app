@@ -13,7 +13,7 @@ import {
   getSsrfSafeDispatcher,
 } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import sharp from 'sharp';
-import { createReadStream, readFileSync, statSync } from 'fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'fs';
 import { resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
@@ -503,6 +503,26 @@ export abstract class SocialAbstract {
     }
 
     return filePath;
+  }
+
+  // A file of the local storage carries its public address. Read from the disk
+  // it skips the proxy in front of the app, which may answer a ranged read of a
+  // large file with the whole file.
+  protected storedMediaPath(path: string) {
+    const address = `${process.env.FRONTEND_URL}/uploads/`;
+    if (
+      (process.env.STORAGE_PROVIDER || 'local') !== 'local' ||
+      !process.env.UPLOAD_DIRECTORY ||
+      !path.startsWith(address)
+    ) {
+      return path;
+    }
+
+    const base = resolve(process.env.UPLOAD_DIRECTORY);
+    const filePath = resolve(base, path.slice(address.length));
+    return filePath.startsWith(base + sep) && existsSync(filePath)
+      ? filePath
+      : path;
   }
 
   // Reads a single [start, end] byte range into memory. Used by providers whose
