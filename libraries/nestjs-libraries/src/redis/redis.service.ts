@@ -13,9 +13,28 @@ class MockRedis {
     return 'OK';
   }
 
-  async del(key: string) {
-    this.data.delete(key);
+  async del(...keys: string[]) {
+    return keys.filter((key) => this.data.delete(key)).length;
+  }
+
+  async hset(key: string, field: string, value: any) {
+    this.data.set(key, { ...this.data.get(key), [field]: value });
     return 1;
+  }
+
+  async hget(key: string, field: string) {
+    return this.data.get(key)?.[field];
+  }
+
+  async hgetall(key: string) {
+    return { ...this.data.get(key) };
+  }
+
+  async hdel(key: string, ...fields: string[]) {
+    const hash = { ...this.data.get(key) };
+    fields.forEach((field) => delete hash[field]);
+    this.data.set(key, hash);
+    return fields.length;
   }
 
   async rpush(key: string, value: any) {

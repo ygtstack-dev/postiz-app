@@ -6,6 +6,7 @@ import {
   Get,
   HttpException,
   Param,
+  ParseIntPipe,
   Post,
   Put,
   Query,
@@ -31,6 +32,11 @@ import {
   MediaCleanupDto,
   MediaCleanupPreviewDto,
 } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
+import {
+  ChunkedUploadDto,
+  ChunkedUploadPartDto,
+  CompleteChunkedUploadDto,
+} from '@gitroom/nestjs-libraries/dtos/media/chunked.upload.dto';
 import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
 import {
   AuthorizationActions,
@@ -187,6 +193,70 @@ export class MediaController {
     }
 
     return media;
+  }
+
+  @Post('/chunked')
+  createChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: ChunkedUploadDto
+  ) {
+    return this._mediaService.createChunkedUpload(org.id, body);
+  }
+
+  @Get('/chunked/:id')
+  getChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    return this._mediaService.chunkedUploadStatus(org.id, id);
+  }
+
+  @Put('/chunked/:id/:part')
+  async uploadChunk(
+    @GetOrgFromRequest() org: Organization,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Param('id') id: string,
+    @Param('part', ParseIntPipe) part: number,
+    @Query() query: ChunkedUploadPartDto
+  ) {
+    const stored = await this._mediaService.uploadChunk(
+      org.id,
+      id,
+      part,
+      query.sha256,
+      req
+    );
+    res.setHeader('ETag', `"${stored.sha256}"`);
+    return stored;
+  }
+
+  @Post('/chunked/:id/complete')
+  async completeChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Res({ passthrough: true }) res: Response,
+    @Param('id') id: string,
+    @Body() body: CompleteChunkedUploadDto
+  ) {
+    const media = await this._mediaService.completeChunkedUpload(
+      org.id,
+      id,
+      body.sha256
+    );
+    if (!media) {
+      res.status(202);
+      return { status: 'verifying' };
+    }
+    return media;
+  }
+
+  @Delete('/chunked/:id')
+  async abortChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    await this._mediaService.abortChunkedUpload(org.id, id);
+    return { success: true };
   }
 
   @Post('/:endpoint')

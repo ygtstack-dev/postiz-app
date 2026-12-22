@@ -1,6 +1,6 @@
 import { IUploadProvider, UploadedStream } from './upload.interface';
 import { createWriteStream, mkdirSync, unlink, writeFileSync } from 'fs';
-import { stat } from 'fs/promises';
+import { rename, stat } from 'fs/promises';
 import { resolve, sep } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -137,6 +137,20 @@ export class LocalStorage implements IUploadProvider {
       console.error('Error streaming file to Local Storage:', err);
       throw err;
     }
+  }
+
+  async moveIn(
+    from: string,
+    mimetype: string,
+    ext: string
+  ): Promise<UploadedStream> {
+    const { filename, filePath, path } = this.newFilePath(ext);
+    await rename(from, filePath);
+    return { filename, path, mimetype, originalname: filename };
+  }
+
+  async moveOut(filePath: string, to: string) {
+    await rename(this.localPath(filePath), to);
   }
 
   isStoredUrl(url: string) {

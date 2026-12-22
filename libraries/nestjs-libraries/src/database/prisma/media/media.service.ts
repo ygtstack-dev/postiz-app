@@ -6,6 +6,7 @@ import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/s
 import { Organization, State } from '@prisma/client';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 import { MediaCleanupDto } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
+import { ChunkedUploadDto } from '@gitroom/nestjs-libraries/dtos/media/chunked.upload.dto';
 import { VideoManager } from '@gitroom/nestjs-libraries/videos/video.manager';
 import { VideoDto } from '@gitroom/nestjs-libraries/dtos/videos/video.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
@@ -21,6 +22,7 @@ import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { MediaProcessorJob } from '@gitroom/nestjs-libraries/upload/media.processor.interface';
 import { extname } from 'path';
+import { Readable } from 'stream';
 import { randomBytes } from 'crypto';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
@@ -126,6 +128,7 @@ const USABLE_AS_IS = new Set([
 export class MediaService {
   private storage = UploadFactory.createStorage();
   private processor = UploadFactory.createProcessor();
+  private chunkedUpload = UploadFactory.createChunkedUpload();
 
   constructor(
     private _mediaRepository: MediaRepository,
@@ -265,6 +268,9 @@ export class MediaService {
   // cleaned for a day; returns the cursor of the next page, or null after the
   // last one
   async cleanupPublishedMedia(cursor?: string) {
+    if (!cursor) {
+      await this.removeStaleUploads();
+    }
     const page = await this._mediaRepository.cleanupOrganizations(
       CLEANUP_PAGE,
       new Date(Date.now() - CLEANUP_EVERY),
@@ -554,6 +560,54 @@ export class MediaService {
       filePath,
       originalName
     );
+  }
+
+  createChunkedUpload(org: string, body: ChunkedUploadDto) {
+    return this.chunks().create(org, body);
+  }
+
+  chunkedUploadStatus(org: string, id: string) {
+    return this.chunks().status(org, id);
+  }
+
+  uploadChunk(
+    org: string,
+    id: string,
+    part: number,
+    sha256: string,
+    body: Readable
+  ) {
+    return this.chunks().writePart(org, id, part, sha256, body);
+  }
+
+  completeChunkedUpload(org: string, id: string, sha256?: string) {
+    return this.chunks().complete(org, id, sha256, (uploaded, originalName) =>
+      this.saveFile(org, uploaded.filename, uploaded.path, originalName)
+    );
+  }
+
+  abortChunkedUpload(org: string, id: string) {
+    return this.chunks().abort(org, id);
+  }
+
+  private chunks() {
+    if (!this.chunkedUpload) {
+      throw new BadRequestException(
+        'Uploading in parts is only available with the local storage.'
+      );
+    }
+    return this.chunkedUpload;
+  }
+
+  private async removeStaleUploads() {
+    try {
+      await this.chunkedUpload?.removeStale();
+    } catch (err) {
+      console.error(
+        'Could not remove the unfinished uploads:',
+        (err as Error)?.message
+      );
+    }
   }
 
   // Saves an upload and, when a normalizer is configured, hands it to the

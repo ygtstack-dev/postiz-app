@@ -33,7 +33,11 @@ export const GET = async (
   const filePath = resolve(base, (path ?? []).join('/'));
   // Confine reads to UPLOAD_DIRECTORY. resolve() collapses any `..` segments
   // (including URL-decoded ones), so this blocks every path-traversal variant.
-  if (filePath !== base && !filePath.startsWith(base + sep)) {
+  if (
+    (filePath !== base && !filePath.startsWith(base + sep)) ||
+    // the parts of uploads that are not complete yet
+    filePath.startsWith(resolve(base, '.chunks') + sep)
+  ) {
     return new NextResponse('Not found', { status: 404 });
   }
   const fileStats = statSync(filePath);

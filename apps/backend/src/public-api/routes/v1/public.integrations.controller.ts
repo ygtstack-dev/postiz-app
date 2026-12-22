@@ -6,14 +6,18 @@ import {
   Get,
   HttpException,
   Param,
+  ParseIntPipe,
   Post,
   Put,
   Query,
+  Req,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import { streamUploadOptions } from '@gitroom/nestjs-libraries/upload/multer.stream.engine';
+import { Request, Response } from 'express';
 import { omit } from 'lodash';
 import { ApiTags } from '@nestjs/swagger';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
@@ -39,6 +43,11 @@ import {
 import { VideoDto } from '@gitroom/nestjs-libraries/dtos/videos/video.dto';
 import { VideoFunctionDto } from '@gitroom/nestjs-libraries/dtos/videos/video.function.dto';
 import { UploadDto } from '@gitroom/nestjs-libraries/dtos/media/upload.dto';
+import {
+  ChunkedUploadDto,
+  ChunkedUploadPartDto,
+  CompleteChunkedUploadDto,
+} from '@gitroom/nestjs-libraries/dtos/media/chunked.upload.dto';
 import { GetMediaDto } from '@gitroom/nestjs-libraries/dtos/media/get.media.dto';
 import { ClippingDto } from '@gitroom/nestjs-libraries/dtos/clipping/clipping.dto';
 import { ConnectLinkDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.link.dto';
@@ -105,6 +114,75 @@ export class PublicIntegrationsController {
     }
 
     return this._mediaService.saveFile(org.id, file.filename, file.path);
+  }
+
+  @Post('/upload/chunked')
+  createChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: ChunkedUploadDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._mediaService.createChunkedUpload(org.id, body);
+  }
+
+  @Get('/upload/chunked/:id')
+  getChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._mediaService.chunkedUploadStatus(org.id, id);
+  }
+
+  @Put('/upload/chunked/:id/:part')
+  async uploadChunk(
+    @GetOrgFromRequest() org: Organization,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Param('id') id: string,
+    @Param('part', ParseIntPipe) part: number,
+    @Query() query: ChunkedUploadPartDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    const stored = await this._mediaService.uploadChunk(
+      org.id,
+      id,
+      part,
+      query.sha256,
+      req
+    );
+    res.setHeader('ETag', `"${stored.sha256}"`);
+    return stored;
+  }
+
+  @Post('/upload/chunked/:id/complete')
+  async completeChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Res({ passthrough: true }) res: Response,
+    @Param('id') id: string,
+    @Body() body: CompleteChunkedUploadDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    const media = await this._mediaService.completeChunkedUpload(
+      org.id,
+      id,
+      body.sha256
+    );
+    if (!media) {
+      res.status(202);
+      return { status: 'verifying' };
+    }
+    return media;
+  }
+
+  @Delete('/upload/chunked/:id')
+  async abortChunkedUpload(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    await this._mediaService.abortChunkedUpload(org.id, id);
+    return { success: true };
   }
 
   @Post('/upload-from-url')

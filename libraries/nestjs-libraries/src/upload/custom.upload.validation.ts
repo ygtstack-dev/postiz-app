@@ -1,6 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { pipeline, Readable, Transform } from 'stream';
 import { IUploadProvider } from './upload.interface';
+import {
+  maxUploadSize,
+  SINGLE_REQUEST_MAX_SIZE,
+} from '@gitroom/helpers/utils/max.upload.size';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { fileTypeStream } = require('file-type');
 
@@ -21,7 +25,7 @@ export function getMaxSize(mimeType: string): number {
   if (mimeType.startsWith('image/')) {
     return 10 * 1024 * 1024; // 10 MB
   } else if (mimeType.startsWith('video/')) {
-    return 1024 * 1024 * 1024; // 1 GB
+    return Math.min(SINGLE_REQUEST_MAX_SIZE, maxUploadSize());
   } else {
     throw new BadRequestException('Unsupported file type.');
   }

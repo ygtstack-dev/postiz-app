@@ -1,6 +1,7 @@
 import { CloudflareStorage } from './cloudflare.storage';
 import { IUploadProvider } from './upload.interface';
 import { LocalStorage } from './local.storage';
+import { ChunkedUpload } from './chunked.upload';
 import { IMediaProcessor } from './media.processor.interface';
 import { RunPodMediaProcessor } from './runpod.media.processor';
 import {
@@ -30,6 +31,13 @@ export class UploadFactory {
       default:
         throw new Error(`Invalid storage type ${storageProvider}`);
     }
+  }
+
+  static createChunkedUpload(): ChunkedUpload | null {
+    const storage = UploadFactory.createStorage();
+    return storage instanceof LocalStorage
+      ? new ChunkedUpload(storage, process.env.UPLOAD_DIRECTORY!)
+      : null;
   }
 
   // Normalization needs presigned URLs, so it is only available on cloud storage

@@ -9,10 +9,12 @@ const mockStorage = {
   removeFile: jest.fn(),
   fileSize: jest.fn(),
 };
+const mockChunkedUpload = { removeStale: jest.fn() };
 jest.mock('@gitroom/nestjs-libraries/upload/upload.factory', () => ({
   UploadFactory: {
     createStorage: () => mockStorage,
     createProcessor: () => ({}),
+    createChunkedUpload: () => mockChunkedUpload,
   },
 }));
 jest.mock('@gitroom/nestjs-libraries/upload/custom.upload.validation', () => ({
@@ -794,6 +796,31 @@ describe('MediaService published media cleanup', () => {
     expect(
       await service.saveCleanup('org-a', { enabled: false, days: 7 })
     ).toEqual(expect.objectContaining({ enabled: false, unattached: true }));
+  });
+});
+
+describe('MediaService unfinished uploads', () => {
+  beforeEach(() => {
+    mockChunkedUpload.removeStale.mockReset().mockResolvedValue(undefined);
+  });
+
+  it('are removed once a cleanup, also when no organization turned it on', async () => {
+    const { service } = setup({ media: [], posts: [] });
+
+    await service.cleanupPublishedMedia();
+    await service.cleanupPublishedMedia('org-9');
+
+    expect(mockChunkedUpload.removeStale).toHaveBeenCalledTimes(1);
+  });
+
+  it('that can not be removed do not stop the cleanup', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    mockChunkedUpload.removeStale.mockRejectedValue(new Error('disk error'));
+    const { service } = setup({ media: [], posts: [] });
+
+    await expect(service.cleanupPublishedMedia()).resolves.toBeNull();
+    expect(error).toHaveBeenCalledWith(expect.any(String), 'disk error');
+    error.mockRestore();
   });
 });
 
