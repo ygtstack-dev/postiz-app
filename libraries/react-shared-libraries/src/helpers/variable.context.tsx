@@ -28,6 +28,7 @@ interface VariableContextInterface {
   neynarClientId: string;
   appleClientId: string;
   isSecured: boolean;
+  maxUploadSize: number;
   disableImageCompression: boolean;
   disableXAnalytics: boolean;
   language: string;
@@ -68,6 +69,7 @@ const VariableContext = createContext({
   linkedinPixelEvents: '',
   neynarClientId: '',
   appleClientId: '',
+  maxUploadSize: 0,
   disableImageCompression: false,
   disableXAnalytics: false,
   language: '',

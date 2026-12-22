@@ -32,6 +32,8 @@ import { useExistingData } from '@gitroom/frontend/components/launches/helpers/u
 import { useCopilotAction, useCopilotReadable } from '@copilotkit/react-core';
 import { useDropzone } from 'react-dropzone';
 import { useUppyUploader } from '@gitroom/frontend/components/media/new.uploader';
+import { formatFileSize } from '@gitroom/frontend/components/media/format.file.size';
+import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { Dashboard } from '@uppy/react';
 import Link from '@tiptap/extension-link';
 import {
@@ -71,7 +73,6 @@ import {
 } from '@gitroom/frontend/components/ui/icons';
 import { DelayComponent } from '@gitroom/frontend/components/new-launch/delay.component';
 
-const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 
 const InterceptBoldShortcut = Extension.create({
   name: 'preventBoldWithUnderline',
@@ -657,6 +658,7 @@ export const Editor: FC<{
   const toaster = useToaster();
   const editorRef = useRef<undefined | { editor: any }>(undefined);
   const [loading, setLoading] = useState(false);
+  const { maxUploadSize } = useVariables();
   // the uploader is created once, so it reads the latest value from here
   const inlineImagesRef = useRef(inlineImages);
   inlineImagesRef.current = inlineImages;
@@ -708,11 +710,12 @@ export const Editor: FC<{
 
       const totalSize = acceptedFiles.reduce((acc, file) => acc + file.size, 0);
 
-      if (totalSize > MAX_UPLOAD_SIZE) {
+      if (totalSize > maxUploadSize) {
         toaster.show(
           t(
-            'upload_size_limit_exceeded',
-            'Upload size limit exceeded. Maximum 1 GB per upload session.'
+            'upload_too_large',
+            'The upload is too large. One upload can hold up to {{size}}.',
+            { size: formatFileSize(maxUploadSize) }
           ),
           'warning'
         );
@@ -764,11 +767,12 @@ export const Editor: FC<{
       const files = filterFiles(clipboardFiles);
       const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
-      if (totalSize > MAX_UPLOAD_SIZE) {
+      if (totalSize > maxUploadSize) {
         toaster.show(
           t(
-            'upload_size_limit_exceeded',
-            'Upload size limit exceeded. Maximum 1 GB per upload session.'
+            'upload_too_large',
+            'The upload is too large. One upload can hold up to {{size}}.',
+            { size: formatFileSize(maxUploadSize) }
           ),
           'warning'
         );

@@ -1410,5 +1410,7 @@
   "media_cleanup_group_deleted": "Silinmiş gönderiler: {{files}} dosya, {{size}}",
   "media_cleanup_group_detached": "Gönderiden çıkarılanlar: {{files}} dosya, {{size}}",
   "media_cleanup_group_unattached": "Hiç kullanılmamış yüklemeler: {{files}} dosya, {{size}}",
-  "media_cleanup_group_unattached_off": "Hiç kullanılmamış yüklemeler, yukarıdaki seçenek kapalıyken silinmez: {{files}} dosya, {{size}}"
+  "media_cleanup_group_unattached_off": "Hiç kullanılmamış yüklemeler, yukarıdaki seçenek kapalıyken silinmez: {{files}} dosya, {{size}}",
+  "upload_too_large": "Yükleme çok büyük. Bir yüklemede en çok {{size}} gönderilebilir.",
+  "select_or_upload_media_max_size": "Görsel ve video seçin ya da yükleyin (yükleme başına en çok {{size}})."
 }

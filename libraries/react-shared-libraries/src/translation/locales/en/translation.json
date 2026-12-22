@@ -1412,5 +1412,7 @@
   "media_cleanup_group_deleted": "Deleted posts: {{files}} files, {{size}}",
   "media_cleanup_group_detached": "Taken out of a post: {{files}} files, {{size}}",
   "media_cleanup_group_unattached": "Never used in a post: {{files}} files, {{size}}",
-  "media_cleanup_group_unattached_off": "Never used in a post, kept while the option above is off: {{files}} files, {{size}}"
+  "media_cleanup_group_unattached_off": "Never used in a post, kept while the option above is off: {{files}} files, {{size}}",
+  "upload_too_large": "The upload is too large. One upload can hold up to {{size}}.",
+  "select_or_upload_media_max_size": "Select or upload pictures and videos (maximum {{size}} per upload)."
 }

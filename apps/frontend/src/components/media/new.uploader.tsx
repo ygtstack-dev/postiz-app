@@ -4,6 +4,7 @@ import Uppy, { BasePlugin, UploadResult, UppyFile } from '@uppy/core';
 // @ts-ignore
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import {
+  getUppyChunkedUploadPlugin,
   getUppyUploadPlugin,
   WaitForMediaProcessing,
 } from '@gitroom/react/helpers/uppy.upload';
@@ -14,6 +15,7 @@ import { useVariables } from '@gitroom/react/helpers/variable.context';
 import Compressor from '@uppy/compressor';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useToaster } from '@gitroom/react/toaster/toaster';
+import { formatFileSize } from '@gitroom/frontend/components/media/format.file.size';
 import { useLaunchStore } from '@gitroom/frontend/components/new-launch/store';
 
 export class CompressionWrapper<M = any, B = any> extends Compressor<any, any> {
@@ -52,6 +54,7 @@ export function useUppyUploader(props: {
     backendUrl,
     disableImageCompression,
     mediaProcessing,
+    maxUploadSize,
   } = useVariables();
   const { onUploadSuccess, allowedFileTypes } = props;
   const fetch = useFetch();
@@ -64,7 +67,7 @@ export function useUppyUploader(props: {
       restrictions: {
         // maxNumberOfFiles: 5,
         // allowedFileTypes: allowedFileTypes.split(','),
-        maxFileSize: 1000000000, // Default 1GB, but we'll override with custom validation
+        maxFileSize: maxUploadSize,
       },
     });
 
@@ -141,7 +144,6 @@ export function useUppyUploader(props: {
             const isVideo = file.type?.startsWith('video/');
 
             const maxImageSize = 30 * 1024 * 1024; // 30MB
-            const maxVideoSize = 1000 * 1024 * 1024; // 1GB
 
             if (isImage && file.size > maxImageSize) {
               const error = new Error(
@@ -156,15 +158,16 @@ export function useUppyUploader(props: {
               return reject(error);
             }
 
-            if (isVideo && file.size > maxVideoSize) {
-              const error = new Error(
-                `Video file "${file.name}" is too large. Maximum size allowed is 1GB.`
+            if (isVideo && file.size > maxUploadSize) {
+              const message = t(
+                'upload_too_large',
+                'The upload is too large. One upload can hold up to {{size}}.',
+                { size: formatFileSize(maxUploadSize) }
               );
+              const error = new Error(`${file.name}: ${message}`);
               uppy2.log(error.message, 'error');
               uppy2.info(error.message, 'error', 5000);
-              toast.show(
-                `Video file is too large. Maximum size allowed is 1GB.`
-              );
+              toast.show(message, 'warning');
               uppy2.removeFile(file.id); // Remove file from queue
               return reject(error);
             }
@@ -182,6 +185,10 @@ export function useUppyUploader(props: {
     );
 
     uppy2.use(plugin, options);
+    if (storageProvider === 'local') {
+      const chunked = getUppyChunkedUploadPlugin(fetch);
+      uppy2.use(chunked.plugin, chunked.options);
+    }
     // installed whenever the record can come back "processing", so the backend
     // decides; it passes files through untouched when the row is already ready
     if (storageProvider === 'cloudflare') {

@@ -8,6 +8,7 @@ import { Slider } from '@gitroom/react/form/slider';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
+import { formatFileSize } from '@gitroom/frontend/components/media/format.file.size';
 
 interface MediaCleanup {
   enabled: boolean;
@@ -62,15 +63,6 @@ export const useMediaCleanupPreview = (days: number) => {
 const validDays = (value: string) => {
   const days = Number(value);
   return Number.isInteger(days) && days >= 1 && days <= 365 ? days : null;
-};
-
-const formatSize = (bytes: number) => {
-  const giga = bytes >= 1e9;
-  return new Intl.NumberFormat(i18next.resolvedLanguage, {
-    style: 'unit',
-    unit: giga ? 'gigabyte' : 'megabyte',
-    maximumFractionDigits: 1,
-  }).format(giga ? bytes / 1e9 : bytes / 1e6);
 };
 
 const formatDate = (date: string) =>
@@ -206,7 +198,7 @@ const MediaCleanupComponent = () => {
               ? t(
                   'media_cleanup_preview',
                   'If it ran now: {{files}} files, {{size}}',
-                  { files: preview.count, size: formatSize(preview.bytes) }
+                  { files: preview.count, size: formatFileSize(preview.bytes) }
                 )
               : t('loading', 'Loading...')}
           </div>
@@ -266,7 +258,7 @@ const MediaCleanupComponent = () => {
               'Published posts: {{files}} files, {{size}}',
               {
                 files: preview.groups.published.count,
-                size: formatSize(preview.groups.published.bytes),
+                size: formatFileSize(preview.groups.published.bytes),
               }
             )}
           </div>
@@ -276,7 +268,7 @@ const MediaCleanupComponent = () => {
               'Deleted posts: {{files}} files, {{size}}',
               {
                 files: preview.groups.deleted.count,
-                size: formatSize(preview.groups.deleted.bytes),
+                size: formatFileSize(preview.groups.deleted.bytes),
               }
             )}
           </div>
@@ -286,7 +278,7 @@ const MediaCleanupComponent = () => {
               'Taken out of a post: {{files}} files, {{size}}',
               {
                 files: preview.groups.detached.count,
-                size: formatSize(preview.groups.detached.bytes),
+                size: formatFileSize(preview.groups.detached.bytes),
               }
             )}
           </div>
@@ -297,7 +289,7 @@ const MediaCleanupComponent = () => {
                   'Never used in a post: {{files}} files, {{size}}',
                   {
                     files: preview.groups.unattached.count,
-                    size: formatSize(preview.groups.unattached.bytes),
+                    size: formatFileSize(preview.groups.unattached.bytes),
                   }
                 )
               : t(
@@ -305,7 +297,7 @@ const MediaCleanupComponent = () => {
                   'Never used in a post, kept while the option above is off: {{files}} files, {{size}}',
                   {
                     files: preview.groups.unattached.count,
-                    size: formatSize(preview.groups.unattached.bytes),
+                    size: formatFileSize(preview.groups.unattached.bytes),
                   }
                 )}
           </div>
@@ -320,14 +312,14 @@ const MediaCleanupComponent = () => {
                 {
                   date: formatDate(data.lastRunAt),
                   files: data.lastDeleted,
-                  size: formatSize(data.lastFreedBytes),
+                  size: formatFileSize(data.lastFreedBytes),
                 }
               )
             : t('media_cleanup_never_ran', 'It has not run yet')}
         </div>
         <div>
           {t('media_cleanup_total', 'Freed in total: {{size}}', {
-            size: formatSize(data.totalFreedBytes),
+            size: formatFileSize(data.totalFreedBytes),
           })}
         </div>
       </div>

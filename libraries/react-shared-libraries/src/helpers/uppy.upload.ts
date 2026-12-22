@@ -2,6 +2,7 @@ import XHRUpload from '@uppy/xhr-upload';
 import AwsS3Multipart from '@uppy/aws-s3';
 import sha256 from 'sha256';
 import { BasePlugin } from '@uppy/core';
+import { UPLOAD_PART_SIZE } from '@gitroom/helpers/utils/max.upload.size';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -104,6 +105,17 @@ export class WaitForMediaProcessing extends BasePlugin<any, any, any> {
     this.uppy.emit('postprocess-complete', this.uppy.getFile(id));
   };
 }
+// the browser only hashes on a secure page, the library is slower
+const sha256Hex = async (data: Blob) => {
+  const bytes = await data.arrayBuffer();
+  if (!globalThis.crypto?.subtle) {
+    return sha256(Buffer.from(bytes)) as string;
+  }
+  return Buffer.from(
+    await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  ).toString('hex');
+};
+
 const fetchUploadApiEndpoint = async (
   fetch: any,
   endpoint: string,
@@ -124,6 +136,142 @@ const fetchUploadApiEndpoint = async (
   }
   return res.json();
 };
+
+// A larger file goes in parts: a proxy in front of the app can refuse a big
+// request, Cloudflare does at 100 MB
+const SINGLE_REQUEST_UP_TO = 64 * 1024 * 1024;
+
+const goesInParts = (file: any) => (file?.size || 0) > SINGLE_REQUEST_UP_TO;
+
+// Uppy hands every file to every uploader, this leaves one only its own files
+const uploaderFor = <
+  T extends new (...args: any[]) => BasePlugin<any, any, any>
+>(
+  plugin: T,
+  isOwn: (file: any) => boolean
+): T =>
+  class extends plugin {
+    install() {
+      const uppy: any = this.uppy;
+      const addUploader = uppy.addUploader;
+      uppy.addUploader = (upload: (fileIDs: string[]) => Promise<any>) =>
+        addUploader.call(uppy, (fileIDs: string[]) =>
+          upload(fileIDs.filter((id) => isOwn(uppy.getFile(id))))
+        );
+      super.install();
+      uppy.addUploader = addUploader;
+    }
+  };
+
+const uploadError = (message: string, status: number) =>
+  Object.assign(new Error(message), { source: { status } });
+
+const chunkedUploadOptions = (fetch: any) => {
+  // Uppy sends a part again when the error has a status, 0 is a lost connection
+  const call = async (path: string, init: RequestInit) => {
+    const res = await fetch(`/media/chunked${path}`, init).catch((err: any) => {
+      if (err?.name === 'AbortError') {
+        throw err;
+      }
+      throw uploadError(err?.message || 'The connection was lost', 0);
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw uploadError(
+        body.message || `Upload failed (${res.status})`,
+        res.status
+      );
+    }
+    return res;
+  };
+
+  return {
+    shouldUseMultipart: true as const,
+    getChunkSize: () => UPLOAD_PART_SIZE,
+    limit: 3,
+    retryDelays: [0, 1000, 3000, 5000, 10000, 20000, 30000],
+    createMultipartUpload: async (file: any) => {
+      const { id } = await (
+        await call('', {
+          method: 'POST',
+          body: JSON.stringify({
+            size: file.size,
+            name: String(file.name || '').slice(0, 255),
+          }),
+        })
+      ).json();
+      return { uploadId: id, key: id };
+    },
+    listParts: async (file: any, { uploadId }: any) => {
+      const { received } = await (
+        await call(`/${uploadId}`, { method: 'GET' })
+      ).json();
+      return received.map((part: number) => ({
+        PartNumber: part,
+        ETag: String(part),
+      }));
+    },
+    signPart: async (file: any, { uploadId, partNumber, body }: any) => ({
+      url: `/${uploadId}/${partNumber}?sha256=${await sha256Hex(body)}`,
+      method: 'PUT' as const,
+    }),
+    uploadPartBytes: async ({
+      signature,
+      body,
+      size = body.size,
+      onProgress,
+      onComplete,
+      signal,
+    }: any) => {
+      const { sha256 } = await (
+        await call(signature.url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body,
+          signal,
+        })
+      ).json();
+      onProgress?.({ loaded: size, lengthComputable: true });
+      onComplete?.(sha256);
+      return { ETag: sha256 };
+    },
+    abortMultipartUpload: async (file: any, { uploadId }: any) => {
+      await call(`/${uploadId}`, { method: 'DELETE' });
+    },
+    // 202 is answered while the server still verifies a large file. A lost
+    // answer is asked for again, the server saves the file only once.
+    completeMultipartUpload: async (file: any, { uploadId, signal }: any) => {
+      let failures = 0;
+      // eslint-disable-next-line no-constant-condition
+      while (true) {
+        try {
+          const res = await call(`/${uploadId}/complete`, {
+            method: 'POST',
+            body: '{}',
+            signal,
+          });
+          if (res.status !== 202) {
+            const { sha256, size, ...media } = await res.json();
+            return media;
+          }
+        } catch (err: any) {
+          const status = err?.source?.status;
+          const lost = status === 0 || status >= 500;
+          if (!lost || ++failures > 5) {
+            throw err;
+          }
+          await sleep(3000);
+        }
+      }
+    },
+  };
+};
+
+// Takes the large files of the local storage next to its plugin below
+export const getUppyChunkedUploadPlugin = (fetch: any) => ({
+  plugin: uploaderFor(AwsS3Multipart, goesInParts),
+  options: chunkedUploadOptions(fetch),
+});
 
 // Define the factory to return appropriate Uppy configuration
 export const getUppyUploadPlugin = (
@@ -186,7 +334,7 @@ export const getUppyUploadPlugin = (
       };
     case 'local':
       return {
-        plugin: XHRUpload,
+        plugin: uploaderFor(XHRUpload, (file) => !goesInParts(file)),
         options: {
           endpoint: `${backendUrl}/media/upload-server`,
           withCredentials: true,

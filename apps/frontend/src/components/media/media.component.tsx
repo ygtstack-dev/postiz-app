@@ -23,6 +23,8 @@ import { useToaster } from '@gitroom/react/toaster/toaster';
 import clsx from 'clsx';
 import { VideoFrame } from '@gitroom/react/helpers/video.frame';
 import { useUppyUploader } from '@gitroom/frontend/components/media/new.uploader';
+import { formatFileSize } from '@gitroom/frontend/components/media/format.file.size';
+import { useVariables } from '@gitroom/react/helpers/variable.context';
 import dynamic from 'next/dynamic';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { AiImage } from '@gitroom/frontend/components/launches/ai.image';
@@ -211,7 +213,6 @@ export const showMediaBox = (
   showModalEmitter.emit('show-modal', callback);
 };
 const CHUNK_SIZE = 1024 * 1024;
-const MAX_UPLOAD_SIZE = 1024 * 1024 * 1024; // 1 GB
 export const MediaBox: FC<{
   setMedia: (params: { id: string; path: string }[]) => void;
   standalone?: boolean;
@@ -243,6 +244,7 @@ export const MediaBox: FC<{
   const uploaderRef = useRef<any>(null);
   const mediaDirectory = useMediaDirectory();
   const [loading, setLoading] = useState(false);
+  const { maxUploadSize } = useVariables();
 
   const uppy = useUppyUploader({
     allowedFileTypes:
@@ -308,11 +310,12 @@ export const MediaBox: FC<{
       const files = Array.from(e.target.files || []);
       const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
-      if (totalSize > MAX_UPLOAD_SIZE) {
+      if (totalSize > maxUploadSize) {
         toaster.show(
           t(
-            'upload_size_limit_exceeded',
-            'Upload size limit exceeded. Maximum 1 GB per upload session.'
+            'upload_too_large',
+            'The upload is too large. One upload can hold up to {{size}}.',
+            { size: formatFileSize(maxUploadSize) }
           ),
           'warning'
         );
@@ -351,11 +354,12 @@ export const MediaBox: FC<{
 
       const totalSize = files.reduce((acc, file) => acc + file.size, 0);
 
-      if (totalSize > MAX_UPLOAD_SIZE) {
+      if (totalSize > maxUploadSize) {
         toaster.show(
           t(
-            'upload_size_limit_exceeded',
-            'Upload size limit exceeded. Maximum 1 GB per upload session.'
+            'upload_too_large',
+            'The upload is too large. One upload can hold up to {{size}}.',
+            { size: formatFileSize(maxUploadSize) }
           ),
           'warning'
         );
@@ -506,8 +510,9 @@ export const MediaBox: FC<{
           {!standalone && !!data?.results?.length && (
             <div className="hidden mobile:block basis-full text-[14px] font-[600]">
               {t(
-                'select_or_upload_pictures_max_1gb',
-                'Select or upload pictures (maximum 1 GB per upload).'
+                'select_or_upload_media_max_size',
+                'Select or upload pictures and videos (maximum {{size}} per upload).',
+                { size: formatFileSize(maxUploadSize) }
               )}
             </div>
           )}
@@ -575,9 +580,10 @@ export const MediaBox: FC<{
                 </div>
                 <div className="whitespace-pre-line text-newTextColor/[0.6] text-center">
                   {t(
-                    'select_or_upload_pictures_max_1gb',
-                    'Select or upload pictures (maximum 1 GB per upload).'
-                  )}{' '}
+                'select_or_upload_media_max_size',
+                'Select or upload pictures and videos (maximum {{size}} per upload).',
+                { size: formatFileSize(maxUploadSize) }
+              )}{' '}
                   {'\n'}
                   {t(
                     'you_can_drag_drop_pictures',
