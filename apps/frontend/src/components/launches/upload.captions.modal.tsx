@@ -9,28 +9,11 @@ import { Button } from '@gitroom/react/form/button';
 import { Input } from '@gitroom/react/form/input';
 import { readSrt } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 
-export const UploadCaptionsModal: FC<{
-  postId: string;
-  language: string;
-}> = ({ postId, language: defaultLanguage }) => {
+// Why a published video took no captions or languages, for the person
+export const useCaptionsRefusal = () => {
   const t = useT();
-  const fetch = useFetch();
-  const modal = useModals();
-  const toaster = useToaster();
-  const [file, setFile] = useState<{ name: string; text: string } | null>(null);
-  const [language, setLanguage] = useState(defaultLanguage);
-  const [saving, setSaving] = useState(false);
 
-  const loadFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
-    const selected = event.target.files?.[0];
-    event.target.value = '';
-    if (!selected) {
-      return;
-    }
-    setFile({ name: selected.name, text: await readSrt(selected) });
-  }, []);
-
-  const refusal = useCallback(
+  return useCallback(
     (status: number, answer: { code?: string; message?: string }) => {
       switch (answer.code) {
         case 'post_not_found':
@@ -46,6 +29,22 @@ export const UploadCaptionsModal: FC<{
           return t(
             'captions_not_supported',
             'This channel takes no caption files'
+          );
+        case 'languages_not_supported':
+          return t(
+            'languages_not_supported',
+            'This channel takes no texts in other languages'
+          );
+        case 'languages_refused':
+          return (
+            t('channel_refused', 'The platform refused:') +
+            ' ' +
+            (answer.message || '')
+          );
+        case 'rate_limited':
+          return t(
+            'channel_rate_limited',
+            'The platform limits the requests of this channel. Try again in a few minutes.'
           );
         case 'channel_not_found':
           return t(
@@ -74,6 +73,29 @@ export const UploadCaptionsModal: FC<{
     },
     [t]
   );
+};
+
+export const UploadCaptionsModal: FC<{
+  postId: string;
+  language: string;
+}> = ({ postId, language: defaultLanguage }) => {
+  const t = useT();
+  const fetch = useFetch();
+  const modal = useModals();
+  const toaster = useToaster();
+  const refusal = useCaptionsRefusal();
+  const [file, setFile] = useState<{ name: string; text: string } | null>(null);
+  const [language, setLanguage] = useState(defaultLanguage);
+  const [saving, setSaving] = useState(false);
+
+  const loadFile = useCallback(async (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = event.target.files?.[0];
+    event.target.value = '';
+    if (!selected) {
+      return;
+    }
+    setFile({ name: selected.name, text: await readSrt(selected) });
+  }, []);
 
   const upload = useCallback(async () => {
     if (!file || !language.trim()) {
@@ -149,7 +171,7 @@ export const UploadCaptionsModal: FC<{
         <Button
           type="button"
           onClick={() => modal.closeCurrent()}
-          className="bg-transparent border border-tableBorder text-textColor"
+          secondary={true}
         >
           {t('cancel', 'Cancel')}
         </Button>

@@ -109,6 +109,19 @@ export class Disconnect extends ApplicationFailure {
   }
 }
 
+// The platform did not say whether it kept what was sent, so sending it again
+// could show it twice
+export class UnknownOutcome extends ApplicationFailure {
+  constructor(identifier: string, json: string) {
+    super(
+      'The platform did not say whether it was published',
+      'unknown_outcome',
+      true,
+      [{ identifier, json: truncateForTemporal(json, MAX_FAILURE_FIELD) }]
+    );
+  }
+}
+
 // The platform already accepted the post (it is live) but a follow-up mutation
 // on it failed (e.g. YouTube rejected the thumbnail after the upload): the post
 // still ends in ERROR, yet its platform id / URL must survive so the user can
@@ -200,6 +213,8 @@ export abstract class SocialAbstract {
     | {
         type: 'refresh-token' | 'bad-body' | 'retry' | 'disconnect';
         value: string;
+        // with retry: the platform surely did not keep what was sent
+        refused?: boolean;
       }
     | undefined {
     return undefined;
@@ -884,6 +899,54 @@ export abstract class SocialAbstract {
       identifier,
       json,
       options.body!,
+      handleError?.value || 'Unknown Error'
+    );
+  }
+
+  // Sends a text others see at once, one time only, and gives the JSON answer
+  async fetchOnce(
+    url: string,
+    options: RequestInit,
+    identifier = ''
+  ): Promise<any> {
+    let request: Response;
+    try {
+      request = await fetch(url, {
+        ...options,
+        signal: AbortSignal.timeout(30000),
+        // @ts-ignore - undici-only option, not in the lib.dom RequestInit type
+        dispatcher: getSsrfSafeDispatcher(),
+      });
+      if (request.ok) {
+        return await request.json();
+      }
+    } catch (err) {
+      throw new UnknownOutcome(identifier, (err as Error)?.message);
+    }
+
+    const json = await request.text().catch(() => '{}');
+    const handleError = this.handleErrors(
+      json || '{}',
+      request.status,
+      stripQuery(url)
+    );
+    if (
+      request.status >= 500 ||
+      (handleError?.type === 'retry' && !handleError.refused)
+    ) {
+      throw new UnknownOutcome(identifier, json);
+    }
+
+    const Failure =
+      handleError?.type === 'disconnect'
+        ? Disconnect
+        : request.status === 401 || handleError?.type === 'refresh-token'
+          ? RefreshToken
+          : BadBody;
+    throw new Failure(
+      identifier,
+      json,
+      options.body || '{}',
       handleError?.value || 'Unknown Error'
     );
   }

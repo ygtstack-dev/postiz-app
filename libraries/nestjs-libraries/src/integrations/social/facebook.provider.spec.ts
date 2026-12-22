@@ -1,6 +1,10 @@
 import { FacebookProvider } from '@gitroom/nestjs-libraries/integrations/social/facebook.provider';
 import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
-import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import {
+  BadBody,
+  SocialAbstract,
+  UnknownOutcome,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { plainToInstance } from 'class-transformer';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -776,12 +780,12 @@ describe('FacebookProvider video posts', () => {
       const provider = new FacebookProvider();
 
       expect(provider.scopes).toContain('pages_read_user_content');
-      expect(provider.features).toEqual([
+      expect(provider.features).toContainEqual(
         expect.objectContaining({
           scopes: ['pages_read_user_content'],
           pages: ['calendar'],
-        }),
-      ]);
+        })
+      );
     });
   });
 
@@ -1833,5 +1837,122 @@ describe('FacebookProvider.channelVideos', () => {
       ['v1', null, null],
       ['v2', 7, null],
     ]);
+  });
+});
+
+describe('FacebookProvider comments', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mock = (data: object, status = 200) => {
+    const calls: { url: URL; init: any }[] = [];
+    global.fetch = jest.fn(async (input: any, init: any = {}) => {
+      calls.push({ url: new URL(String(input)), init });
+      return new Response(JSON.stringify(data), { status });
+    }) as any;
+    return calls;
+  };
+
+  it('lists the comments of the newest posts with their replies', async () => {
+    const calls = mock({
+      data: [
+        {
+          id: 'page-1_1',
+          message: 'Episode 4',
+          permalink_url: 'https://www.facebook.com/reel/1',
+          comments: {
+            data: [
+              {
+                id: '1_10',
+                message: 'Great!',
+                from: { id: 'user-1', name: 'Ada' },
+                created_time: '2026-12-20T10:00:00+0000',
+                permalink_url: 'https://www.facebook.com/1?comment_id=10',
+                can_comment: true,
+                comments: {
+                  data: [
+                    {
+                      id: '1_12',
+                      message: 'You are welcome',
+                      from: { id: 'page-1', name: 'Page' },
+                      created_time: '2026-12-20T12:00:00+0000',
+                    },
+                    {
+                      id: '1_11',
+                      message: 'Thanks',
+                      created_time: '2026-12-20T11:00:00+0000',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        { id: 'page-1_2', message: 'No comments' },
+      ],
+    });
+
+    expect(
+      await new FacebookProvider().channelComments('page-1', 'token')
+    ).toEqual([
+      {
+        id: '1_10',
+        text: 'Great!',
+        author: 'Ada',
+        createdAt: '2026-12-20T10:00:00.000Z',
+        own: false,
+        url: 'https://www.facebook.com/1?comment_id=10',
+        canReply: true,
+        post: {
+          title: 'Episode 4',
+          url: 'https://www.facebook.com/reel/1',
+        },
+        replies: [
+          // Facebook does not always say who wrote it
+          expect.objectContaining({ id: '1_11', author: '', own: false }),
+          expect.objectContaining({ id: '1_12', author: 'Page', own: true }),
+        ],
+      },
+    ]);
+    expect(calls[0].url.pathname).toMatch(/\/page-1\/published_posts$/);
+    expect(calls[0].url.searchParams.get('fields')).toContain(
+      'comments.order(reverse_chronological)'
+    );
+  });
+
+  it('answers a comment with the token it was given', async () => {
+    const calls = mock({ id: '1_13' });
+    expect(
+      await new FacebookProvider().replyToComment('new-token', '1_10', 'Hi')
+    ).toEqual({ id: '1_13' });
+    expect(calls[0].url.pathname).toMatch(/\/1_10\/comments$/);
+    expect(calls[0].url.searchParams.get('access_token')).toBe('new-token');
+    expect(JSON.parse(calls[0].init.body)).toEqual({ message: 'Hi' });
+  });
+
+  it('sends a reply once, also when the answer is an error', async () => {
+    const reply = () =>
+      new FacebookProvider().replyToComment('token', '1_10', 'Hi');
+
+    let calls = mock({ error: { message: 'backend' } }, 500);
+    await expect(reply()).rejects.toBeInstanceOf(UnknownOutcome);
+    expect(calls).toHaveLength(1);
+
+    calls = mock({ error: { error_subcode: 1390008 } }, 400);
+    await expect(reply()).rejects.toMatchObject({
+      constructor: BadBody,
+      message: 'You are posting too fast, please slow down',
+    });
+
+    // the answer breaks off
+    global.fetch = jest.fn(async () => new Response('{"id":')) as any;
+    await expect(reply()).rejects.toBeInstanceOf(UnknownOutcome);
+
+    calls = mock({ error: { message: '(#200) Permissions error' } }, 403);
+    await expect(reply()).rejects.toBeInstanceOf(BadBody);
+    expect(calls).toHaveLength(1);
   });
 });

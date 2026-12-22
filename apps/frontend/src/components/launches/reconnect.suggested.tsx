@@ -9,7 +9,11 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 
-export type ReconnectPage = 'calendar' | 'analytics' | 'automations';
+export type ReconnectPage =
+  | 'calendar'
+  | 'analytics'
+  | 'automations'
+  | 'comments';
 
 export type ReconnectFeature = {
   key: string;

@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
 
@@ -17,6 +18,9 @@ jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service',
   () => ({ NotificationService: class {} })
 );
+jest.mock('@gitroom/nestjs-libraries/chat/ai.texts.service', () => ({
+  AiTextsService: class {},
+}));
 jest.mock('isomorphic-dompurify', () => ({
   __esModule: true,
   default: { addHook: jest.fn(), sanitize: (value: string) => value },
@@ -115,6 +119,11 @@ describe('PostMetricsService', () => {
     };
     const delayedPostAnalytics = options.late || jest.fn();
     const inAppNotification = jest.fn().mockResolvedValue(undefined);
+    const weekComment = jest
+      .fn()
+      .mockRejectedValue(
+        new HttpException({ code: 'ai_not_configured', message: '' }, 400)
+      );
     const checkPostAnalytics =
       options.analytics ||
       jest
@@ -138,7 +147,8 @@ describe('PostMetricsService', () => {
             ? { delayedAnalyticsHours: 96, delayedPostAnalytics: jest.fn() }
             : {},
       } as any,
-      { inAppNotification } as any
+      { inAppNotification } as any,
+      { weekComment } as any
     );
     return {
       service,
@@ -147,6 +157,7 @@ describe('PostMetricsService', () => {
       checkPostAnalytics,
       delayedPostAnalytics,
       inAppNotification,
+      weekComment,
     };
   };
 
@@ -814,6 +825,80 @@ describe('PostMetricsService', () => {
         expect(message).not.toMatch(/[<>]/);
       });
 
+      it('says in words what stood out', async () => {
+        jest.setSystemTime(monday);
+        const { service, rows, weekComment, inAppNotification } = week();
+        const curve = (values: number[]) =>
+          JSON.stringify([
+            { key: 'views', label: 'Views', value: 100 },
+            { key: 'likes', label: 'Likes', value: 7 },
+            {
+              key: 'audience_retention',
+              label: 'Retention',
+              value: 0.5,
+              seconds: 600,
+              curve: values.map((value, index) => ({
+                position: (index + 1) / values.length,
+                value,
+              })),
+            },
+          ]);
+        rows[0].metrics = curve([0.91, 0.4]);
+        rows[1].metrics = curve([0.7, 0.6]);
+        rows[2].metrics = curve([0.5, 0.5]);
+        weekComment.mockResolvedValue('Episode 4 held its viewers.');
+
+        await service.weeklySummaries();
+
+        expect(weekComment).toHaveBeenCalledTimes(1);
+        const [org, posts] = weekComment.mock.calls[0];
+        expect(org).toBe('org-1');
+        expect(posts[0]).toEqual({
+          title: 'Episode 4',
+          timesUsual: 1,
+          views: 100,
+          likes: 7,
+          comments: null,
+          shares: null,
+          watching: [
+            { second: 300, percent: 91, usual: 70 },
+            { second: 600, percent: 40, usual: 50 },
+          ],
+        });
+        const message = inAppNotification.mock.calls[0][2];
+        expect(message).toContain(' · Episode 4 held its viewers. · All of');
+
+        // two videos do not say what is usual
+        (ioRedis as any).data.clear();
+        rows[2].metrics = JSON.stringify([
+          { key: 'views', label: 'Views', value: 100 },
+        ]);
+        await service.weeklySummaries();
+        expect(weekComment.mock.calls[1][1][0].watching).toEqual([
+          { second: 300, percent: 91 },
+          { second: 600, percent: 40 },
+        ]);
+      });
+
+      it('is told without words when nobody can write them', async () => {
+        jest.setSystemTime(monday);
+        const warn = jest.spyOn(console, 'warn').mockImplementation();
+        const { service, weekComment, inAppNotification } = week();
+
+        await service.weeklySummaries();
+        // no key is not a failure
+        expect(warn).not.toHaveBeenCalled();
+        expect(inAppNotification.mock.calls[0][2]).toContain('"Episode 4"');
+
+        (ioRedis as any).data.clear();
+        weekComment.mockRejectedValue(
+          new HttpException({ code: 'ai_budget_reached', message: '' }, 400)
+        );
+        await service.weeklySummaries();
+        expect(warn.mock.calls[0].join(' ')).toContain('ai_budget_reached');
+        expect(inAppNotification).toHaveBeenCalledTimes(2);
+      });
+
       it.each([
         ['before six', '2026-12-21T05:59:00.000Z'],
         ['on another day', '2026-12-22T08:00:00.000Z'],
@@ -834,6 +919,18 @@ describe('PostMetricsService', () => {
         expect(inAppNotification).not.toHaveBeenCalled();
         await service.weeklySummaries();
 
+        expect(inAppNotification).toHaveBeenCalledTimes(1);
+      });
+
+      it('is written by the next run after a restart in the middle', async () => {
+        jest.setSystemTime(monday);
+        const { service, weekComment, inAppNotification } = week();
+        // the process ends while the comment is written
+        weekComment.mockReturnValueOnce(new Promise(() => undefined));
+        service.weeklySummaries();
+        await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
+
+        await service.weeklySummaries();
         expect(inAppNotification).toHaveBeenCalledTimes(1);
       });
 

@@ -9,6 +9,8 @@ import { IntegrationRepository } from '@gitroom/nestjs-libraries/database/prisma
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import {
   AnalyticsData,
+  ChannelComment,
+  ChannelReply,
   ChannelVideo,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
@@ -23,12 +25,13 @@ import {
   Disconnect,
   NotEnoughScopes,
   RefreshToken,
+  UnknownOutcome,
   refusalMessage,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { PlugDto } from '@gitroom/nestjs-libraries/dtos/plugs/plug.dto';
-import { difference, uniq } from 'lodash';
+import { difference, last, orderBy, uniq } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
@@ -367,41 +370,30 @@ export class IntegrationService {
     captions: { srt: string; language: string; name?: string },
     orgId?: string
   ) {
-    const integration =
-      await this._integrationRepository.getActiveIntegrationById(id, orgId);
-    if (!integration) {
-      throw new HttpException(
-        { code: 'channel_not_found', message: 'Channel not found' },
-        404
-      );
-    }
-
-    const provider = this._integrationManager.getSocialIntegration(
-      integration.providerIdentifier
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'uploadCaptions',
+      { code: 'captions_not_supported', message: 'take no caption files' }
     );
-    if (!provider?.uploadCaptions) {
-      throw new HttpException(
-        {
-          code: 'captions_not_supported',
-          message: `${integration.providerIdentifier} channels take no caption files`,
-        },
-        400
-      );
-    }
-
-    this.refuseUnavailableChannel(integration);
     const accessToken = await this.channelToken(integration, provider);
 
-    return provider.uploadCaptions(accessToken, videoId, captions, integration);
+    return provider.uploadCaptions!(
+      accessToken,
+      videoId,
+      captions,
+      integration
+    );
   }
 
-  // The videos of a channel of the organization as the platform lists them,
-  // kept an hour like the channel analytics
-  async channelVideos(
-    orgId: string,
+  // An active channel, of the organization when there is one, whose platform
+  // has the method. The code of a refusal is what the app shows
+  private async channelWith(
+    orgId: string | undefined,
     id: string,
-    days: number
-  ): Promise<ChannelVideo[]> {
+    method: keyof SocialProvider,
+    refusal: { code: string; message: string }
+  ) {
     const integration =
       await this._integrationRepository.getActiveIntegrationById(id, orgId);
     if (!integration) {
@@ -414,33 +406,35 @@ export class IntegrationService {
     const provider = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
-    if (!provider?.channelVideos) {
+    if (!provider?.[method]) {
       throw new HttpException(
         {
-          code: 'unsupported_provider',
-          message: `${integration.providerIdentifier} channels do not list their videos`,
+          code: refusal.code,
+          message: `${integration.providerIdentifier} channels ${refusal.message}`,
         },
         400
       );
     }
     this.refuseUnavailableChannel(integration);
 
-    const key = `integration:${orgId}:${id}:videos:${days}`;
-    const cached = await ioRedis.get(key);
-    if (cached) {
-      return JSON.parse(cached);
-    }
+    return { integration, provider };
+  }
 
-    const list = (token: string) =>
-      provider.channelVideos!(integration.internalId, token, days);
-    let videos: ChannelVideo[];
+  // Calls the platform with the stored token, and once more with a new one
+  // when it is refused
+  private async callChannel<T>(
+    integration: Integration,
+    provider: SocialProvider,
+    refused: string,
+    call: (token: string) => Promise<T>
+  ): Promise<T> {
     try {
-      videos = await list(await this.channelToken(integration, provider)).catch(
+      return await call(await this.channelToken(integration, provider)).catch(
         async (err) => {
           if (!(err instanceof RefreshToken)) {
             throw err;
           }
-          return list(await this.channelToken(integration, provider, true));
+          return call(await this.channelToken(integration, provider, true));
         }
       );
     } catch (err) {
@@ -469,12 +463,40 @@ export class IntegrationService {
       }
       if (err instanceof BadBody) {
         throw new HttpException(
-          { code: 'videos_refused', message: refusalMessage(err) },
+          { code: refused, message: refusalMessage(err) },
           400
         );
       }
       throw err;
     }
+  }
+
+  // The videos of a channel of the organization as the platform lists them,
+  // kept an hour like the channel analytics
+  async channelVideos(
+    orgId: string,
+    id: string,
+    days: number
+  ): Promise<ChannelVideo[]> {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'channelVideos',
+      { code: 'unsupported_provider', message: 'do not list their videos' }
+    );
+
+    const key = `integration:${orgId}:${id}:videos:${days}`;
+    const cached = await ioRedis.get(key);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+
+    const videos = await this.callChannel(
+      integration,
+      provider,
+      'videos_refused',
+      (token) => provider.channelVideos!(integration.internalId, token, days)
+    );
 
     await ioRedis.set(
       key,
@@ -483,6 +505,255 @@ export class IntegrationService {
       !process.env.NODE_ENV || process.env.NODE_ENV === 'development' ? 1 : 3600
     );
     return videos;
+  }
+
+  // The newest comments under the posts of all channels. They stay on the
+  // platforms, only a short copy is kept; a channel that cannot be read is
+  // named with the reason and does not hold up the others.
+  async comments(orgId: string) {
+    const integrations = (await this.getIntegrationsList(orgId)).filter(
+      (p) =>
+        !p.disabled &&
+        this._integrationManager.getSocialIntegration(p.providerIdentifier)
+          ?.channelComments
+    );
+    const lists = await Promise.all(
+      integrations.map((p) =>
+        this.inTime(this.channelComments(orgId, p.id)).then(
+          (comments) => ({ comments, error: undefined }),
+          (err) => {
+            if (err instanceof HttpException) {
+              return { comments: [], error: err.getResponse() };
+            }
+            console.error(
+              `Could not read the comments of ${p.id}:`,
+              err?.message
+            );
+            return { comments: [], error: { code: 'comments_failed' } };
+          }
+        )
+      )
+    );
+
+    return {
+      channels: integrations.map((p, index) => ({
+        id: p.id,
+        name: p.customName || p.name,
+        picture: p.picture,
+        identifier: p.providerIdentifier,
+        replyMaxLength: this._integrationManager.getSocialIntegration(
+          p.providerIdentifier
+        ).replyMaxLength,
+        error: lists[index].error as
+          | { code: string; message?: string }
+          | undefined,
+      })),
+      comments: orderBy(
+        lists.flatMap(({ comments }, index) =>
+          comments.map((comment) => ({
+            ...comment,
+            channel: integrations[index].id,
+            // the channel had the last word
+            answered: (last(comment.replies) || comment).own,
+          }))
+        ),
+        'createdAt',
+        'desc'
+      ),
+    };
+  }
+
+  // The proxy in front of the server gives up after a minute. What comes later
+  // is kept for the next look.
+  private async inTime<T>(read: Promise<T>) {
+    let timeout: NodeJS.Timeout;
+    try {
+      return await Promise.race([
+        read,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('The platform is too slow')),
+            40000
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout!);
+    }
+  }
+
+  private async channelComments(
+    orgId: string,
+    id: string
+  ): Promise<ChannelComment[]> {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'channelComments',
+      { code: 'unsupported_provider', message: 'do not list their comments' }
+    );
+
+    const key = `integration:${orgId}:${id}:comments`;
+    const cached = await ioRedis.get(key);
+    if (cached) {
+      return JSON.parse(cached);
+    }
+
+    const comments = await this.callChannel(
+      integration,
+      provider,
+      'comments_refused',
+      (token) =>
+        provider.channelComments!(integration.internalId, token, integration)
+    );
+    await ioRedis.set(key, JSON.stringify(comments), 'EX', 300);
+    return comments;
+  }
+
+  async replyToComment(
+    orgId: string,
+    id: string,
+    commentId: string,
+    message: string,
+    seen: string[] = []
+  ): Promise<ChannelReply> {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'replyToComment',
+      { code: 'unsupported_provider', message: 'do not answer comments' }
+    );
+    const key = `integration:${orgId}:${id}:comments`;
+    const repliedKey = `integration:${orgId}:${id}:replied:${commentId}`;
+
+    const sendingKey = `${repliedKey}:sending`;
+    // the list a person looks at does not show what the others do
+    const answered = (replyId?: string) =>
+      new HttpException(
+        {
+          code: 'already_answered',
+          message: 'Somebody answered this comment in the meantime',
+          replyId,
+        },
+        409
+      );
+
+    if (!(await ioRedis.set(sendingKey, '1', 'EX', 2 * 60, 'NX'))) {
+      throw answered();
+    }
+    try {
+      const replied = await ioRedis.get(repliedKey);
+      if (replied && !seen.includes(replied)) {
+        throw answered(replied);
+      }
+
+      const { id: replyId } = await this.callChannel(
+        integration,
+        provider,
+        'reply_refused',
+        (token) => provider.replyToComment!(token, commentId, message)
+      );
+      const reply = {
+        id: replyId,
+        text: message,
+        author: integration.name,
+        createdAt: new Date().toISOString(),
+        own: true,
+      };
+      await this.keepReply(key, repliedKey, commentId, reply);
+      return reply;
+    } catch (err) {
+      if (!(err instanceof UnknownOutcome)) {
+        throw err;
+      }
+      // the next look at the list shows whether it is there, until then only
+      // the person who is told about it can send again
+      const replyId = `unknown-${Date.now()}`;
+      await Promise.all([
+        ioRedis.del(key),
+        ioRedis.set(repliedKey, replyId, 'EX', 24 * 60 * 60),
+      ]).catch(() => undefined);
+      throw new HttpException(
+        { code: 'reply_unknown', message: err.message, replyId },
+        503
+      );
+    } finally {
+      await ioRedis.del(sendingKey).catch(() => undefined);
+    }
+  }
+
+  // The platform can be late with a reply: without it in the list somebody
+  // would answer a second time
+  private async keepReply(
+    key: string,
+    repliedKey: string,
+    commentId: string,
+    reply: ChannelReply
+  ) {
+    try {
+      await ioRedis.set(repliedKey, reply.id, 'EX', 24 * 60 * 60);
+      const cached: ChannelComment[] = JSON.parse(
+        (await ioRedis.get(key)) || '[]'
+      );
+      const comment = cached.find((p) => p.id === commentId);
+      if (comment) {
+        comment.replies.push(reply);
+        await ioRedis.set(key, JSON.stringify(cached), 'KEEPTTL', 'XX');
+      }
+    } catch (err) {
+      console.error(
+        `Could not keep the reply to ${commentId}:`,
+        (err as Error)?.message
+      );
+    }
+  }
+
+  // Asks the platform something about a video of the channel in more languages
+  private async ofVideo<T>(
+    orgId: string,
+    id: string,
+    method: keyof SocialProvider,
+    call: (provider: SocialProvider, token: string) => Promise<T>
+  ) {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      method,
+      {
+        code: 'languages_not_supported',
+        message: 'take no texts in other languages',
+      }
+    );
+    return this.callChannel(
+      integration,
+      provider,
+      'languages_refused',
+      (token) => call(provider, token)
+    );
+  }
+
+  videoTexts(orgId: string, id: string, videoId: string) {
+    return this.ofVideo(orgId, id, 'videoTexts', (provider, token) =>
+      provider.videoTexts!(token, videoId)
+    );
+  }
+
+  videoCaptions(orgId: string, id: string, videoId: string, language: string) {
+    return this.ofVideo(orgId, id, 'videoCaptions', (provider, token) =>
+      provider.videoCaptions!(token, videoId, language)
+    );
+  }
+
+  addVideoLanguage(
+    orgId: string,
+    id: string,
+    videoId: string,
+    from: string,
+    texts: { language: string; title: string; description: string }
+  ) {
+    return this.ofVideo(orgId, id, 'addVideoLanguage', (provider, token) =>
+      provider.addVideoLanguage!(token, videoId, from, texts)
+    );
   }
 
   // Why the channel cannot publish, undefined when it can or when the platform

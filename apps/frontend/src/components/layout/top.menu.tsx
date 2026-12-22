@@ -104,6 +104,27 @@ export const useMenuItem = () => {
       path: '/automations',
     },
     {
+      name: t('comments', 'Comments'),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="21"
+          height="21"
+          viewBox="0 0 21 21"
+          fill="none"
+        >
+          <path
+            d="M6.5 8H14.5M6.5 11.5H11.5M18.5 9.75C18.5 14.03 14.92 17.5 10.5 17.5C9.32 17.5 8.2 17.25 7.19 16.81L2.5 18.5L3.94 14.45C3.03 13.13 2.5 11.5 2.5 9.75C2.5 5.47 6.08 2 10.5 2C14.92 2 18.5 5.47 18.5 9.75Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
+      path: '/comments',
+    },
+    {
       name: t('media', 'Media'),
       icon: (
         <svg

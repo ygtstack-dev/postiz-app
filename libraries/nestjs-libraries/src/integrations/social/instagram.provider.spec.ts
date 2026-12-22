@@ -1,4 +1,6 @@
+import { UnknownOutcome } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { InstagramProvider } from '@gitroom/nestjs-libraries/integrations/social/instagram.provider';
+import { InstagramStandaloneProvider } from '@gitroom/nestjs-libraries/integrations/social/instagram.standalone.provider';
 import { InstagramDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/instagram.dto';
 import { MediaContent } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 
@@ -445,5 +447,136 @@ describe('InstagramProvider.channelVideos', () => {
     } as any);
 
     expect(calls[0].searchParams.get('access_token')).toBe('page-token');
+  });
+});
+
+describe('InstagramProvider comments', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mock = (data: object, status = 200, username = 'show') => {
+    const calls: URL[] = [];
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      return new Response(
+        JSON.stringify(
+          url.searchParams.get('fields') === 'username' ? { username } : data
+        ),
+        { status }
+      );
+    }) as any;
+    return calls;
+  };
+
+  const media = {
+    data: [
+      {
+        id: 'm1',
+        caption: 'Episode 4',
+        permalink: 'https://www.instagram.com/reel/m1/',
+        comments: {
+          data: [
+            {
+              id: 'c1',
+              text: 'Great!',
+              username: 'ada',
+              timestamp: '2026-12-20T10:00:00+0000',
+              replies: {
+                data: [
+                  {
+                    id: 'c3',
+                    text: 'Thanks',
+                    username: 'show',
+                    timestamp: '2026-12-20T12:00:00+0000',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      { id: 'm2' },
+    ],
+  };
+
+  it('lists the comments of the newest posts with their replies', async () => {
+    const calls = mock(media);
+    expect(
+      await new InstagramProvider().channelComments(
+        'ig-1',
+        'page-token___user-token',
+        // the name it had when it was connected
+        { profile: 'old-name' } as any
+      )
+    ).toEqual([
+      {
+        id: 'c1',
+        text: 'Great!',
+        author: '@ada',
+        createdAt: '2026-12-20T10:00:00.000Z',
+        own: false,
+        url: 'https://www.instagram.com/reel/m1/',
+        canReply: true,
+        post: {
+          title: 'Episode 4',
+          url: 'https://www.instagram.com/reel/m1/',
+        },
+        replies: [
+          {
+            id: 'c3',
+            text: 'Thanks',
+            author: '@show',
+            createdAt: '2026-12-20T12:00:00.000Z',
+            own: true,
+          },
+        ],
+      },
+    ]);
+    expect(calls[0].hostname).toBe('graph.facebook.com');
+    expect(calls[0].searchParams.get('access_token')).toBe('page-token');
+  });
+
+  it('uses the name of the connection when the current one can not be read', async () => {
+    global.fetch = jest.fn(async (input: any) =>
+      new URL(String(input)).searchParams.get('fields') === 'username'
+        ? new Response('{"error":{"message":"gone"}}', { status: 404 })
+        : new Response(JSON.stringify(media), { status: 200 })
+    ) as any;
+    const [first] = await new InstagramProvider().channelComments(
+      'ig-1',
+      'token',
+      { profile: 'show' } as any
+    );
+    expect(first.replies[0].own).toBe(true);
+  });
+
+  it('uses the address of Instagram for a channel connected there', async () => {
+    const calls = mock(media);
+    const provider = new InstagramStandaloneProvider();
+    await provider.channelComments('ig-1', 'token', { profile: 'x' } as any);
+    await provider.replyToComment('token', 'c1', 'Hi');
+
+    expect(calls.map((url) => url.hostname)).toEqual([
+      'graph.instagram.com',
+      'graph.instagram.com',
+      'graph.instagram.com',
+    ]);
+    expect(calls[2].pathname).toMatch(/\/c1\/replies$/);
+    expect(calls[2].searchParams.get('message')).toBe('Hi');
+  });
+
+  it.each([
+    ['an error of the server', 500, 'backend'],
+    ['an error to try again', 400, 'An unknown error occurred'],
+  ])('sends a reply once after %s', async (_name, status, message) => {
+    const calls = mock({ error: { message } }, status);
+    await expect(
+      new InstagramProvider().replyToComment('token', 'c1', 'Hi')
+    ).rejects.toBeInstanceOf(UnknownOutcome);
+    expect(calls).toHaveLength(1);
   });
 });

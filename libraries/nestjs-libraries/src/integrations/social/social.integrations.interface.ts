@@ -92,6 +92,53 @@ export interface IAuthenticator {
     accessToken: string,
     days: number
   ): Promise<ChannelVideo[]>; // The videos the channel published in the last `days`, newest first, whoever published them; read only
+  channelComments?(
+    id: string,
+    accessToken: string,
+    integration: Integration
+  ): Promise<ChannelComment[]>; // The newest comments under the posts of the channel with their replies, whoever published the posts; read only
+  replyToComment?(
+    accessToken: string,
+    commentId: string,
+    message: string
+  ): Promise<{ id: string }>; // A public reply of the channel under a comment of channelComments, sent once (fetchOnce)
+  videoTexts?(accessToken: string, videoId: string): Promise<VideoTexts>; // The title and the description a published video has now
+  videoCaptions?(
+    accessToken: string,
+    videoId: string,
+    language: string
+  ): Promise<string>; // The SRT captions somebody added to a published video, empty when there are only automatic ones
+  addVideoLanguage?(
+    accessToken: string,
+    videoId: string,
+    from: string,
+    texts: { language: string; title: string; description: string }
+  ): Promise<void>; // Shows a published video with these texts to viewers of a language and keeps its other languages; `from` is the language of its own texts when the platform does not know it
+}
+
+export interface ChannelReply {
+  id: string;
+  text: string;
+  author: string; // Empty when the platform does not say who
+  createdAt: string; // ISO
+  own: boolean; // Written by the channel itself
+}
+
+export interface ChannelComment extends ChannelReply {
+  url: string | null;
+  canReply: boolean;
+  post: { title: string; url: string | null };
+  replies: ChannelReply[]; // Oldest first
+}
+
+export interface VideoTexts {
+  title: string;
+  description: string;
+  language: string; // Of these texts, empty when the platform does not know it
+  languageFixed: boolean; // The channel set it on the platform, and only changes it there
+  languages: string[]; // The other languages it has texts in
+  maxTitle: number; // Characters the platform takes for a title
+  maxDescriptionBytes: number;
 }
 
 // A video of a channel with its lifetime counts, null where the platform
@@ -182,7 +229,11 @@ export interface ISocialMediaIntegration {
   ): Promise<PostResponse[]>; // Schedules a new post
 }
 
-export type ProviderFeaturePage = 'calendar' | 'analytics' | 'automations';
+export type ProviderFeaturePage =
+  | 'calendar'
+  | 'analytics'
+  | 'automations'
+  | 'comments';
 
 export type ProviderFeature = {
   key: string;
@@ -277,6 +328,8 @@ export interface SocialProvider
   // Language first offered when captions are added to a published video, in
   // the format the platform takes for uploadCaptions
   captionsLanguage?: string;
+  // The longest text the platform takes for replyToComment
+  replyMaxLength?: number;
   refreshErrorMessage?(err: any): string | undefined;
   dto?: any;
   maxLength: (additionalSettings?: any, settings?: any) => number;

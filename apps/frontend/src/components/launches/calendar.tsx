@@ -57,6 +57,7 @@ import { isUSCitizen } from './helpers/isuscitizen.utils';
 import { StatisticsModal } from '@gitroom/frontend/components/launches/statistics';
 import { MissingReleaseModal } from '@gitroom/frontend/components/launches/missing-release.modal';
 import { UploadCaptionsModal } from '@gitroom/frontend/components/launches/upload.captions.modal';
+import { VideoLanguagesModal } from '@gitroom/frontend/components/launches/video.languages.modal';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { AddEditModal } from '@gitroom/frontend/components/new-launch/add.edit.modal';
@@ -373,6 +374,21 @@ export const usePostActions = (
     [integrations, modal, t]
   );
 
+  const openVideoLanguages = useCallback(
+    (id: string) => () => {
+      modal.openModal({
+        title: t('add_languages', 'Add languages'),
+        // translations that are not saved yet are paid for
+        askClose: true,
+        withCloseButton: true,
+        size: '700px',
+        maxSize: '96vw',
+        children: <VideoLanguagesModal postId={id} />,
+      });
+    },
+    [modal, t]
+  );
+
   const openPost = useCallback(
     (post: Post) => async () => {
       // opened before the request so popup blockers still see the click
@@ -439,6 +455,7 @@ export const usePostActions = (
     openStatistics,
     openMissingRelease,
     openUploadCaptions,
+    openVideoLanguages,
     openPost,
   };
 };
@@ -743,6 +760,7 @@ export const ListView = () => {
     openStatistics,
     openMissingRelease,
     openUploadCaptions,
+    openVideoLanguages,
     openPost,
   } = usePostActions();
 
@@ -794,6 +812,7 @@ export const ListView = () => {
                   statistics={openStatistics(post.id)}
                   missingRelease={openMissingRelease(post.id)}
                   uploadCaptions={openUploadCaptions(post)}
+                  videoLanguages={openVideoLanguages(post.id)}
                   openPost={openPost(post)}
                   editPost={editPost(post, false)}
                   duplicatePost={editPost(post, true)}
@@ -860,6 +879,7 @@ export const CalendarColumn: FC<{
     openStatistics,
     openMissingRelease,
     openUploadCaptions,
+    openVideoLanguages,
     openPost,
   } = usePostActions();
   const postList = useMemo(() => {
@@ -1162,6 +1182,7 @@ export const CalendarColumn: FC<{
                   statistics={openStatistics(post.id)}
                   missingRelease={openMissingRelease(post.id)}
                   uploadCaptions={openUploadCaptions(post)}
+                  videoLanguages={openVideoLanguages(post.id)}
                   openPost={openPost(post)}
                   editPost={editPost(post, false)}
                   duplicatePost={editPost(post, true)}
@@ -1291,6 +1312,7 @@ export const CalendarItem: FC<{
   statistics: () => void;
   missingRelease?: () => void;
   uploadCaptions?: () => void;
+  videoLanguages?: () => void;
   openPost: () => void;
   integrations: Integrations[];
   state: State;
@@ -1319,6 +1341,7 @@ export const CalendarItem: FC<{
     showTime,
     missingRelease,
     uploadCaptions,
+    videoLanguages,
     openPost,
     integrations,
   } = props;
@@ -1328,13 +1351,15 @@ export const CalendarItem: FC<{
   const reconnectSuggested = useReconnectSuggested('calendar');
   const channel = integrations.find((p) => p.id === post.integration?.id);
   const canReconnect = !!suggestedFeatures('calendar', channel).length;
-  const canUploadCaptions =
-    !!uploadCaptions &&
-    !!channel?.uploadCaptions &&
+  const isPublishedVideo =
     state === 'PUBLISHED' &&
     !!post.releaseId &&
     post.releaseId !== 'missing' &&
     !!post.hasVideo;
+  const canUploadCaptions =
+    isPublishedVideo && !!uploadCaptions && !!channel?.uploadCaptions;
+  const canAddLanguages =
+    isPublishedVideo && !!videoLanguages && !!channel?.videoLanguages;
   const showCreationMethodBadge =
     user?.impersonate &&
     post.creationMethod &&
@@ -1502,6 +1527,17 @@ export const CalendarItem: FC<{
             onClick={uploadCaptions}
           >
             <UploadCaptions />
+          </div>
+        )}
+        {canAddLanguages && (
+          <div
+            className={clsx(
+              'hidden group-hover:block hover:underline cursor-pointer',
+              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+            )}
+            onClick={videoLanguages}
+          >
+            <AddLanguages />
           </div>
         )}
         <div
@@ -1751,6 +1787,26 @@ const UploadCaptions = () => {
     >
       <rect x="3" y="5" width="18" height="14" rx="2" ry="2" />
       <path d="M7 15h4M15 15h2M7 11h2M13 11h4" />
+    </svg>
+  );
+};
+const AddLanguages = () => {
+  const t = useT();
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      data-tooltip-id="tooltip"
+      data-tooltip-content={t('add_languages', 'Add languages')}
+    >
+      <path d="M4 5h9M8.5 3v2M11 5c-1 4-3.5 7-7 8.5M6.5 8c1 2.5 3 4.5 5.5 5.5M12.5 21l4.25-10L21 21M14 17.5h5.5" />
     </svg>
   );
 };

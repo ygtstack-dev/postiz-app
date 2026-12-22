@@ -2,6 +2,8 @@ import {
   AnalyticsBreakdown,
   AnalyticsData,
   AuthTokenDetails,
+  ChannelComment,
+  ChannelReply,
   ChannelVideo,
   AutomationComment,
   AutomationEvent,
@@ -30,7 +32,7 @@ import {
 import { DribbbleDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { Integration } from '@prisma/client';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
-import { chunk } from 'lodash';
+import { chunk, sortBy } from 'lodash';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { createHmac, timingSafeEqual } from 'crypto';
 import {
@@ -109,6 +111,14 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       scopes: ['pages_read_user_content'],
       pages: ['calendar'],
     },
+    {
+      key: 'comments',
+      title: 'Comments',
+      description:
+        'Postiz needs the Facebook permissions to read the comments under the posts of the Page and to answer them.',
+      scopes: ['pages_read_user_content', 'pages_manage_engagement'],
+      pages: ['comments'],
+    },
   ];
   // automations: page webhooks and private replies to comments
   optionalScopes = ['pages_manage_metadata', 'pages_messaging'];
@@ -119,6 +129,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     return 63206;
   }
   dto = FacebookDto;
+  replyMaxLength = 8000;
 
   override async checkValidity(
     [firstPost]: Array<ValidityMedia[]>,
@@ -139,6 +150,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     | {
         type: 'refresh-token' | 'bad-body' | 'retry';
         value: string;
+        refused?: boolean;
       }
     | undefined {
     // Access token validation errors - require re-authentication
@@ -190,6 +202,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     if (body.indexOf('1390008') > -1) {
       return {
         type: 'retry' as const,
+        refused: true,
         value: 'You are posting too fast, please slow down',
       };
     }
@@ -1926,6 +1939,68 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       );
     }
     return videos;
+  }
+
+  async channelComments(
+    id: string,
+    accessToken: string
+  ): Promise<ChannelComment[]> {
+    const reply = (comment: any): ChannelReply => ({
+      id: String(comment.id),
+      text: comment.message || '',
+      author: comment.from?.name || '',
+      createdAt: dayjs(comment.created_time).toISOString(),
+      own: String(comment.from?.id) === id,
+    });
+    const fields = 'id,message,from,created_time';
+    const newest = 'comments.order(reverse_chronological)';
+
+    const { data } = await (
+      await this.fetch(
+        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${id}/published_posts?fields=id,message,permalink_url,${newest}.limit(25){${fields},permalink_url,can_comment,${newest}.limit(5){${fields}}}&limit=25&access_token=${accessToken}`,
+        undefined,
+        'page comments'
+      )
+    ).json();
+
+    return (data || []).flatMap((post: any) =>
+      (post.comments?.data || []).map(
+        (comment: any): ChannelComment => ({
+          ...reply(comment),
+          url: comment.permalink_url || post.permalink_url || null,
+          canReply: comment.can_comment !== false,
+          post: {
+            title: [...(post.message || '')].slice(0, 150).join(''),
+            url: post.permalink_url || null,
+          },
+          replies: sortBy(
+            (comment.comments?.data || []).map(reply),
+            'createdAt'
+          ),
+        })
+      )
+    );
+  }
+
+  async replyToComment(
+    accessToken: string,
+    commentId: string,
+    message: string
+  ) {
+    const { id } = await this.fetchOnce(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+        commentId
+      )}/comments?access_token=${accessToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ message }),
+      },
+      'comment reply'
+    );
+    return { id };
   }
 
   private async channelVideo(

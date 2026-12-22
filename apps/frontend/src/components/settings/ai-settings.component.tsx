@@ -82,7 +82,7 @@ export const useAiErrorText = () => {
         case 'ai_refused':
           return t(
             'ai_refused',
-            'Claude refused to answer this. Ask differently or start a new chat.'
+            'Claude refused to answer this. Try another text, or start a new chat with the assistant.'
           );
         case 'ai_unavailable':
           return t(
@@ -217,7 +217,7 @@ const AiSettingsComponent = () => {
         <div className="text-[12px] text-textItemBlur">
           {t(
             'ai_settings_description',
-            'With an API key of your own the assistant runs on Claude and can read everything in Postiz: posts, numbers, comments, sets, automations and more. What it reads for an answer is sent to Anthropic. The key is stored encrypted and never shown again.'
+            'With an API key of your own the assistant runs on Claude and can read everything in Postiz: posts, numbers, comments, sets, automations and more. What it reads for an answer is sent to Anthropic. The same key also writes the comment in the weekly summary, drafts of replies and translations of videos, and all of it counts for the monthly limit. The key is stored encrypted and never shown again.'
           )}
         </div>
       </div>

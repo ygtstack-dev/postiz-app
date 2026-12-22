@@ -2,7 +2,7 @@ import { HttpException, Injectable } from '@nestjs/common';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezonePlugin from 'dayjs/plugin/timezone';
-import { groupBy, mapValues } from 'lodash';
+import { groupBy, mapValues, uniq } from 'lodash';
 import { PostMetricsRepository } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.repository';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
@@ -11,6 +11,7 @@ import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/n
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { AnalyticsData } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { metricHours } from '@gitroom/nestjs-libraries/dtos/analytics/post.metrics.dto';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 
 dayjs.extend(utc);
@@ -38,6 +39,7 @@ const LATE_FROM_HOURS = 24;
 const LATE_GIVE_UP_HOURS = 10 * 24;
 const COMPARE_POSTS = 50;
 const COMPARE_CURVES = 10;
+const COMMENT_CURVE_POINTS = 20;
 const SCORECARD_POSTS = 300;
 const SCORECARD_EPISODES = 30;
 const SCORE_MIN_POSTS = 3;
@@ -60,7 +62,8 @@ export class PostMetricsService {
     private _postsService: PostsService,
     private _integrationService: IntegrationService,
     private _integrationManager: IntegrationManager,
-    private _notificationService: NotificationService
+    private _notificationService: NotificationService,
+    private _aiTextsService: AiTextsService
   ) {}
 
   // Stores the metrics of the posts that reached one of the ages. An age that
@@ -473,13 +476,16 @@ export class PostMetricsService {
 
     for (const orgId of organizations) {
       const key = `weekly-summary:${orgId}:${until.format('YYYY-MM-DD')}`;
-      if (!(await ioRedis.set(key, '1', 'EX', 2 * 24 * 60 * 60, 'NX'))) {
+      // a restart while it is written costs an hour, not the week
+      if (!(await ioRedis.set(key, '1', 'EX', 10 * 60, 'NX'))) {
         continue;
       }
 
       let summary: Awaited<ReturnType<PostMetricsService['weeklySummary']>>;
       try {
-        summary = await this.weeklySummary(orgId, since, until);
+        const written = await this.weeklySummary(orgId, since, until);
+        await ioRedis.set(key, '1', 'EX', 2 * 24 * 60 * 60);
+        summary = written;
       } catch (err) {
         await ioRedis.del(key);
         console.error(
@@ -531,15 +537,15 @@ export class PostMetricsService {
     }
 
     const count = (views: number) => new Intl.NumberFormat('en').format(views);
-    const best = (await this.withTitles(orgId, episodes.slice(0, 5))).map(
-      ({ title, totals, score, channels }) => {
-        const url = channels.find((p) => p.releaseURL)?.releaseURL;
-        // the same text is the html of the e-mail
-        return `"${title.replace(/[<>]/g, '')}": ${count(totals.views!)} views${
-          score ? `, ${score}x your usual` : ''
-        }${url ? ` ${url}` : ''}`;
-      }
-    );
+    const top = await this.withTitles(orgId, episodes.slice(0, 5));
+    const best = top.map(({ title, totals, score, channels }) => {
+      const url = channels.find((p) => p.releaseURL)?.releaseURL;
+      // the same text is the html of the e-mail
+      return `"${title.replace(/[<>]/g, '')}": ${count(totals.views!)} views${
+        score ? `, ${score}x your usual` : ''
+      }${url ? ` ${url}` : ''}`;
+    });
+    const comment = await this.weekComment(orgId, top);
 
     return {
       subject: `Your week: ${episodes.length} post${
@@ -549,8 +555,80 @@ export class PostMetricsService {
       )} views`,
       message: `How your posts of the week did in their first day, the best first. ${best.join(
         ' · '
-      )} · All of them ${process.env.FRONTEND_URL}/analytics`,
+      )}${comment ? ` · ${comment}` : ''} · All of them ${
+        process.env.FRONTEND_URL
+      }/analytics`,
     };
+  }
+
+  // What the numbers of the best posts say. Nothing when nobody can write it,
+  // the summary goes out without it.
+  private async weekComment(
+    orgId: string,
+    episodes: Awaited<ReturnType<PostMetricsService['withTitles']>>
+  ) {
+    try {
+      const channels = await Promise.all(
+        uniq(
+          episodes.flatMap((episode) =>
+            episode.channels.map((post) => post.integration.id)
+          )
+        ).map((id) => this.compare(orgId, id, 24))
+      );
+
+      return await this._aiTextsService.weekComment(
+        orgId,
+        episodes.map((episode) => ({
+          title: episode.title,
+          timesUsual: episode.score,
+          ...episode.totals,
+          watching: channels
+            .flatMap(({ retention: { posts, median } }) =>
+              posts
+                .filter(({ id }) =>
+                  episode.channels.some((post) => post.postId === id)
+                )
+                .map((video) =>
+                  // a few posts do not say what is usual
+                  this.watching(
+                    video,
+                    posts.length < SCORE_MIN_POSTS ? [] : median
+                  )
+                )
+            )
+            .find((list) => list.length),
+        }))
+      );
+    } catch (err) {
+      const code =
+        err instanceof HttpException
+          ? (err.getResponse() as { code?: string }).code
+          : (err as Error)?.message;
+      if (code !== 'ai_not_configured') {
+        console.warn(`The weekly summary of ${orgId} has no comment:`, code);
+      }
+      return '';
+    }
+  }
+
+  // The retention of a video as whole numbers at a few of its seconds
+  private watching(
+    { seconds, curve }: { seconds?: number; curve?: PostMetric['curve'] },
+    usual: NonNullable<PostMetric['curve']>
+  ) {
+    const points = curve || [];
+    const step = Math.ceil(points.length / COMMENT_CURVE_POINTS);
+    const percent = (value?: number) =>
+      value === undefined ? undefined : Math.round(value * 100);
+    return !seconds
+      ? []
+      : points
+          .filter((_, index) => index % step === 0)
+          .map(({ position, value }) => ({
+            second: Math.round(position * seconds),
+            percent: percent(value),
+            usual: percent(usual.find((p) => p.position === position)?.value),
+          }));
   }
 
   private titleOf(settings?: string | null) {

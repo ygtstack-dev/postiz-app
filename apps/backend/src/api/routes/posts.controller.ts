@@ -42,6 +42,12 @@ import { RealIP } from 'nestjs-real-ip';
 import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
 import { ExtractContentService } from '@gitroom/nestjs-libraries/openai/extract.content.service';
 import { LinkPreviewDto } from '@gitroom/nestjs-libraries/dtos/posts/link.preview.dto';
+import {
+  AddVideoLanguageDto,
+  TranslateVideoDto,
+  VideoCaptionsDto,
+} from '@gitroom/nestjs-libraries/dtos/posts/video.languages.dto';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 
 @ApiTags('Posts')
 @Controller('/posts')
@@ -50,7 +56,8 @@ export class PostsController {
     private _postsService: PostsService,
     private _agentGraphService: AgentGraphService,
     private _shortLinkService: ShortLinkService,
-    private _extractContentService: ExtractContentService
+    private _extractContentService: ExtractContentService,
+    private _aiTextsService: AiTextsService
   ) {}
 
   @Get('/:id/statistics')
@@ -93,6 +100,41 @@ export class PostsController {
     @Body() body: UploadCaptionsDto
   ) {
     return this._postsService.uploadCaptions(org.id, id, body);
+  }
+
+  @Get('/:id/captions')
+  async getVideoCaptions(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Query() query: VideoCaptionsDto
+  ) {
+    return this._postsService.videoCaptions(org.id, id, query.language);
+  }
+
+  @Get('/:id/languages')
+  async getVideoLanguages(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    return this._postsService.videoLanguages(org.id, id);
+  }
+
+  @Post('/:id/languages')
+  async addVideoLanguage(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: AddVideoLanguageDto
+  ) {
+    return this._postsService.addVideoLanguage(org.id, id, body);
+  }
+
+  @Post('/translate')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  async translateVideo(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: TranslateVideoDto
+  ) {
+    return this._aiTextsService.translate(org.id, body);
   }
 
   @Post('/should-shortlink')

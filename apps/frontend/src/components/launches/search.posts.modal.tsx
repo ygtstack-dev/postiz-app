@@ -53,6 +53,7 @@ const SearchPostsPage: FC<{
     openStatistics,
     openMissingRelease,
     openUploadCaptions,
+    openVideoLanguages,
     openPost,
   } = usePostActions(onMutate, () => modal.closeById('add-edit-modal'));
 
@@ -91,6 +92,7 @@ const SearchPostsPage: FC<{
             statistics={openStatistics(post.id)}
             missingRelease={openMissingRelease(post.id)}
             uploadCaptions={openUploadCaptions(post)}
+            videoLanguages={openVideoLanguages(post.id)}
             openPost={openPost(post)}
             editPost={editPost(post, false)}
             duplicatePost={editPost(post, true)}

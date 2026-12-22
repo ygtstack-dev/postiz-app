@@ -4,6 +4,8 @@ import {
   AutomationComment,
   AutomationEvent,
   AutomationWebhookRequest,
+  ChannelComment,
+  ChannelReply,
   ChannelVideo,
   PendingCheckResponse,
   PostDetails,
@@ -34,7 +36,7 @@ import {
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
-import { chunk } from 'lodash';
+import { chunk, sortBy } from 'lodash';
 
 @Rules(
   [
@@ -69,6 +71,7 @@ export class InstagramProvider
   override maxConcurrentJob = 400;
   editor = 'normal' as const;
   dto = InstagramDto;
+  replyMaxLength = 2200;
   maxLength() {
     return 2200;
   }
@@ -1748,6 +1751,76 @@ export class InstagramProvider
       );
     }
     return videos;
+  }
+
+  async channelComments(
+    id: string,
+    token: string,
+    integration: Integration,
+    type = 'graph.facebook.com'
+  ): Promise<ChannelComment[]> {
+    const [accessToken] = token.split('___');
+    const reply = (comment: any): ChannelReply => ({
+      id: String(comment.id),
+      text: comment.text || '',
+      author: comment.username ? `@${comment.username}` : '',
+      createdAt: dayjs(comment.timestamp).toISOString(),
+      own: !!comment.username && comment.username === username,
+    });
+    const fields = 'id,text,username,timestamp';
+    const read = async (path: string) =>
+      (
+        await this.fetch(
+          `https://${type}/${META_GRAPH_API_VERSION}/${id}${path}&access_token=${accessToken}`,
+          undefined,
+          'media comments'
+        )
+      ).json();
+
+    // the name of the channel can be another one since it was connected
+    const [{ username = integration.profile }, { data }] = await Promise.all([
+      read('?fields=username').catch(() => ({} as { username?: string })),
+      read(
+        `/media?fields=id,caption,permalink,comments.limit(25){${fields},replies.limit(50){${fields}}}&limit=25`
+      ),
+    ]);
+
+    return (data || []).flatMap((media: any) =>
+      (media.comments?.data || []).map(
+        (comment: any): ChannelComment => ({
+          ...reply(comment),
+          url: media.permalink || null,
+          canReply: true,
+          post: {
+            title: [...(media.caption || '')].slice(0, 150).join(''),
+            url: media.permalink || null,
+          },
+          replies: sortBy(
+            (comment.replies?.data || []).map(reply),
+            'createdAt'
+          ),
+        })
+      )
+    );
+  }
+
+  async replyToComment(
+    token: string,
+    commentId: string,
+    message: string,
+    type = 'graph.facebook.com'
+  ) {
+    const [accessToken] = token.split('___');
+    const { id } = await this.fetchOnce(
+      `https://${type}/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+        commentId
+      )}/replies?message=${encodeURIComponent(
+        message
+      )}&access_token=${accessToken}`,
+      { method: 'POST' },
+      'comment reply'
+    );
+    return { id };
   }
 
   private async channelVideo(

@@ -2155,3 +2155,136 @@ describe('PostsRepository, a video in the lists of the calendar', () => {
     }
   );
 });
+
+describe('PostsService languages of a video', () => {
+  const srt = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
+  const english = {
+    from: 'tr',
+    language: 'en',
+    title: 'Episode 4',
+    description: 'About',
+  };
+
+  const setup = (overrides: Record<string, any> = {}) => {
+    const channel = {
+      videoTexts: jest.fn().mockResolvedValue({
+        title: 'Bölüm 4',
+        description: '',
+        language: '',
+        languages: ['ar'],
+      }),
+      videoCaptions: jest.fn().mockResolvedValue('from the platform'),
+      addVideoLanguage: jest.fn().mockResolvedValue(undefined),
+      uploadCaptions: jest.fn().mockResolvedValue('uploaded'),
+    };
+    const service = new PostsService(
+      {
+        getPostById: jest.fn().mockResolvedValue({
+          id: 'post-1',
+          integrationId: 'channel-1',
+          state: 'PUBLISHED',
+          releaseId: 'video-1',
+          deletedAt: null,
+          image: '[{"path":"https://cdn.example/a.mp4"}]',
+          settings: JSON.stringify({
+            captions: srt,
+            captions_language: 'tr_TR',
+          }),
+          integration: {
+            id: 'channel-1',
+            organizationId: 'org-1',
+            providerIdentifier: 'plain',
+          },
+          ...overrides,
+        }),
+      } as any,
+      { getSocialIntegration: () => ({ captionsLanguage: 'tr' }) } as any,
+      channel as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    return { service, channel };
+  };
+
+  it('reads what the platform has now', async () => {
+    const { service, channel } = setup();
+    expect(await service.videoLanguages('org-1', 'post-1')).toEqual({
+      title: 'Bölüm 4',
+      description: '',
+      // the platform does not know it: the one captions are offered in first
+      language: 'tr',
+      languages: ['ar'],
+    });
+    expect(channel.videoTexts).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1',
+      'video-1'
+    );
+  });
+
+  it('takes the captions of the post before it asks the platform', async () => {
+    const { service, channel } = setup();
+    expect(await service.videoCaptions('org-1', 'post-1', 'tr')).toEqual({
+      captions: srt,
+    });
+    expect(channel.videoCaptions).not.toHaveBeenCalled();
+
+    // those of the post are in another language
+    expect(await service.videoCaptions('org-1', 'post-1', 'de')).toEqual({
+      captions: 'from the platform',
+    });
+    expect(channel.videoCaptions).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1',
+      'video-1',
+      'de'
+    );
+  });
+
+  it('adds the texts, and the captions when there are some', async () => {
+    const { service, channel } = setup();
+    expect(
+      await service.addVideoLanguage('org-1', 'post-1', {
+        ...english,
+        captions: srt,
+      })
+    ).toEqual({ captions: 'uploaded' });
+    expect(channel.addVideoLanguage).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1',
+      'video-1',
+      'tr',
+      { language: 'en', title: 'Episode 4', description: 'About' }
+    );
+    expect(channel.uploadCaptions).toHaveBeenCalledWith(
+      'channel-1',
+      'video-1',
+      { srt, language: 'en' },
+      'org-1'
+    );
+
+    channel.uploadCaptions.mockClear();
+    expect(await service.addVideoLanguage('org-1', 'post-1', english)).toEqual({
+      captions: null,
+    });
+    expect(channel.uploadCaptions).not.toHaveBeenCalled();
+  });
+
+  it('is not there for a post that is no published video', async () => {
+    const { service, channel } = setup({ state: 'QUEUE' });
+    for (const call of [
+      service.videoLanguages('org-1', 'post-1'),
+      service.videoCaptions('org-1', 'post-1', 'tr'),
+      service.addVideoLanguage('org-1', 'post-1', english),
+    ]) {
+      await expect(call).rejects.toMatchObject({
+        response: { code: 'captions_not_published' },
+      });
+    }
+    expect(channel.addVideoLanguage).not.toHaveBeenCalled();
+  });
+});

@@ -118,6 +118,7 @@ export interface Integrations {
   additionalSettings: string;
   changeNickName: boolean;
   uploadCaptions?: boolean;
+  videoLanguages?: boolean;
   captionsLanguage?: string;
   time: {
     time: number;

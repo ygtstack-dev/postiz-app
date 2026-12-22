@@ -65,7 +65,7 @@ The numbers are kept from the first start of this version on. Older posts have n
 
 YouTube is days late with a part of them: watch time, `retention_30s`, `relative_retention`, the retention curve, `thumbnail_impressions` and `thumbnail_click_rate`. They are added to the ages from 24 hours on, about four days after that age, for the days (in California, as YouTube counts them) from the publication to it. `retention_30s` is left out for a video over 75 minutes: its curve has no point near 0:30. Until then `waiting` is `true`; after ten more days the age stays as it is. `history` has the curve in the `curve` of `audience_retention` (`position` is 0 to 1 of the `seconds` of the video), `compare` has the curves and their median in `retention`.
 
-Keeping the numbers, and the check behind `post.at_risk`, needs `RUN_CRON=true` like the media cleanup. So does the summary every organization gets on Monday after 06:00 UTC: the posts that were a day old between the last two Mondays at 06:00 UTC, by the views of their first day.
+Keeping the numbers, and the check behind `post.at_risk`, needs `RUN_CRON=true` like the media cleanup. So does the summary every organization gets on Monday after 06:00 UTC: the posts that were a day old between the last two Mondays at 06:00 UTC, by the views of their first day. An organization with its own Claude key in the settings also gets a paragraph on what stood out and what to try next; without a key, or when it cannot be written, the summary goes out without it.
 
 ### Turning on the thumbnail numbers
 

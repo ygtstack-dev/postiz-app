@@ -4,6 +4,11 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { OAuth2Client } from 'google-auth-library';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import {
+  BadBody,
+  RefreshToken,
+  UnknownOutcome,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import { plainToInstance } from 'class-transformer';
@@ -2276,5 +2281,297 @@ describe('YoutubeProvider.channelVideos', () => {
     expect(
       calls.filter((url) => url.pathname.endsWith('/playlistItems'))
     ).toHaveLength(2);
+  });
+});
+
+describe('YoutubeProvider comments and languages', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mock = (answer: (url: URL, body: any) => object | string) => {
+    const calls: { url: URL; method: string; body: any; token: string }[] = [];
+    global.fetch = jest.fn(async (input: any, init: any = {}) => {
+      const url = new URL(String(input));
+      const body = init.body && JSON.parse(init.body);
+      calls.push({
+        url,
+        method: init.method || 'GET',
+        body,
+        token: init.headers?.Authorization,
+      });
+      const data = answer(url, body);
+      return data instanceof Response
+        ? data
+        : new Response(typeof data === 'string' ? data : JSON.stringify(data), {
+            status: 200,
+          });
+    }) as any;
+    return calls;
+  };
+
+  const comment = (id: string, author: string, minute: number) => ({
+    id,
+    snippet: {
+      textDisplay: `Text ${id}`,
+      authorDisplayName: `@${author}`,
+      authorChannelId: { value: author },
+      publishedAt: `2026-12-20T10:${String(minute).padStart(2, '0')}:00Z`,
+    },
+  });
+
+  it('lists the newest comments of all videos with their replies', async () => {
+    const calls = mock((url) => {
+      if (url.pathname.endsWith('/videos')) {
+        return { items: [{ id: 'v1', snippet: { title: 'Episode 4' } }] };
+      }
+      if (url.pathname.endsWith('/comments')) {
+        return {
+          items: [comment('t1.r2', 'UC1', 9), comment('t1.r1', 'viewer', 5)],
+        };
+      }
+      return {
+        items: [
+          {
+            snippet: {
+              videoId: 'v1',
+              canReply: true,
+              totalReplyCount: 2,
+              topLevelComment: comment('t1', 'viewer', 1),
+            },
+            // the platform gives a part of the replies only
+            replies: { comments: [comment('t1.r1', 'viewer', 5)] },
+          },
+          {
+            snippet: {
+              canReply: false,
+              totalReplyCount: 0,
+              topLevelComment: comment('t2', 'other', 0),
+            },
+          },
+        ],
+      };
+    });
+
+    expect(await new YoutubeProvider().channelComments('UC1', 'token')).toEqual(
+      [
+        {
+          id: 't1',
+          text: 'Text t1',
+          author: '@viewer',
+          createdAt: '2026-12-20T10:01:00.000Z',
+          own: false,
+          url: 'https://www.youtube.com/watch?v=v1&lc=t1',
+          canReply: true,
+          post: {
+            title: 'Episode 4',
+            url: 'https://www.youtube.com/watch?v=v1',
+          },
+          replies: [
+            expect.objectContaining({ id: 't1.r1', own: false }),
+            {
+              id: 't1.r2',
+              text: 'Text t1.r2',
+              author: '@UC1',
+              createdAt: '2026-12-20T10:09:00.000Z',
+              own: true,
+            },
+          ],
+        },
+        expect.objectContaining({
+          id: 't2',
+          canReply: false,
+          url: null,
+          post: { title: '', url: null },
+          replies: [],
+        }),
+      ]
+    );
+    const { searchParams } = calls[0].url;
+    expect(searchParams.get('allThreadsRelatedToChannelId')).toBe('UC1');
+    expect(searchParams.get('order')).toBe('time');
+    expect(searchParams.get('textFormat')).toBe('plainText');
+    // the second thread needs no look at its replies
+    expect(calls).toHaveLength(3);
+  });
+
+  it('answers a comment once, whatever YouTube says', async () => {
+    const calls = mock(() => ({ id: 't1.r3' }));
+    expect(
+      await new YoutubeProvider().replyToComment('token', 't1', 'Thanks!')
+    ).toEqual({ id: 't1.r3' });
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      token: 'Bearer token',
+      body: { snippet: { parentId: 't1', textOriginal: 'Thanks!' } },
+    });
+
+    // it can be there although the answer is an error
+    for (const answer of [
+      () => new Response('{"error":{"message":"backend"}}', { status: 500 }),
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    ]) {
+      const failed = mock(answer);
+      await expect(
+        new YoutubeProvider().replyToComment('token', 't1', 'Thanks!')
+      ).rejects.toBeInstanceOf(UnknownOutcome);
+      expect(failed).toHaveLength(1);
+    }
+  });
+
+  it('says that a token is old and why a reply was refused', async () => {
+    const reply = () =>
+      new YoutubeProvider().replyToComment('token', 't1', 'Thanks!');
+    mock(() => new Response('{"error":{"code":401}}', { status: 401 }));
+    await expect(reply()).rejects.toBeInstanceOf(RefreshToken);
+
+    mock(() => new Response('{"error":{"message":"closed"}}', { status: 403 }));
+    await expect(reply()).rejects.toMatchObject({
+      constructor: BadBody,
+      details: [
+        expect.objectContaining({ json: expect.stringContaining('closed') }),
+      ],
+    });
+  });
+
+  it('keeps the other comments when the replies to one can not be read', async () => {
+    mock((url) =>
+      url.pathname.endsWith('/comments')
+        ? new Response('{"error":{"message":"gone"}}', { status: 404 })
+        : {
+            items: [
+              {
+                snippet: {
+                  canReply: true,
+                  totalReplyCount: 9,
+                  topLevelComment: comment('t1', 'viewer', 1),
+                },
+                replies: { comments: [comment('t1.r1', 'UC1', 5)] },
+              },
+            ],
+          }
+    );
+    const [first] = await new YoutubeProvider().channelComments('UC1', 'token');
+    expect(first.replies.map(({ id }) => id)).toEqual(['t1.r1']);
+  });
+
+  const video = (snippet: object = {}, localizations?: object) => ({
+    items: [
+      {
+        id: 'v1',
+        snippet: {
+          title: 'Bölüm 4',
+          description: 'Açıklama',
+          categoryId: '24',
+          tags: ['dizi'],
+          ...snippet,
+        },
+        ...(localizations ? { localizations } : {}),
+      },
+    ],
+  });
+
+  it('reads the texts of a video and the languages it has', async () => {
+    mock(() =>
+      video({ defaultLanguage: 'tr' }, { tr: {}, en: { title: 'Episode 4' } })
+    );
+    expect(await new YoutubeProvider().videoTexts('token', 'v1')).toEqual({
+      title: 'Bölüm 4',
+      description: 'Açıklama',
+      language: 'tr',
+      languages: ['en'],
+      languageFixed: true,
+      maxTitle: 100,
+      maxDescriptionBytes: 5000,
+    });
+
+    mock(() => video({ defaultAudioLanguage: 'de' }));
+    expect(await new YoutubeProvider().videoTexts('token', 'v1')).toMatchObject(
+      { language: 'de', languages: [], languageFixed: false }
+    );
+  });
+
+  it('reads the captions somebody added, never the automatic ones', async () => {
+    const track = (id: string, language: string, trackKind: string) => ({
+      id,
+      snippet: { language, trackKind },
+    });
+    let items = [track('auto', 'tr', 'asr'), track('own', 'tr-TR', 'standard')];
+    const calls = mock((url) =>
+      url.pathname.endsWith('/captions')
+        ? { items }
+        : '1\n00:00:01,000 --> 00:00:02,000\nMerhaba\n'
+    );
+
+    expect(
+      await new YoutubeProvider().videoCaptions('token', 'v1', 'tr')
+    ).toContain('Merhaba');
+    expect(calls[1].url.pathname).toBe('/youtube/v3/captions/own');
+    expect(calls[1].url.searchParams.get('tfmt')).toBe('srt');
+
+    items = [track('auto', 'tr', 'asr'), track('en', 'en', 'standard')];
+    expect(await new YoutubeProvider().videoCaptions('token', 'v1', 'tr')).toBe(
+      ''
+    );
+  });
+
+  const english = { language: 'en', title: 'Episode 4', description: 'About' };
+
+  it('adds a language and keeps the others and the original texts', async () => {
+    const calls = mock((_url, body) =>
+      body
+        ? {}
+        : video({ defaultLanguage: 'tr' }, { ar: { title: 'الحلقة 4' } })
+    );
+    await new YoutubeProvider().addVideoLanguage('token', 'v1', 'de', english);
+
+    expect(calls[1].method).toBe('PUT');
+    // without the snippet nothing of the video itself can change
+    expect(calls[1].url.searchParams.get('part')).toBe('localizations');
+    expect(calls[1].body).toEqual({
+      id: 'v1',
+      localizations: {
+        ar: { title: 'الحلقة 4' },
+        en: { title: 'Episode 4', description: 'About' },
+      },
+    });
+  });
+
+  it('says the language of the original texts when the video has none', async () => {
+    const calls = mock((_url, body) => (body ? {} : video()));
+    await new YoutubeProvider().addVideoLanguage('token', 'v1', 'tr', english);
+
+    expect(calls[1].url.searchParams.get('part')).toBe('snippet,localizations');
+    // an update clears what it leaves out
+    expect(calls[1].body.snippet).toEqual({
+      title: 'Bölüm 4',
+      description: 'Açıklama',
+      categoryId: '24',
+      tags: ['dizi'],
+      defaultLanguage: 'tr',
+      defaultAudioLanguage: 'tr',
+    });
+  });
+
+  it('never replaces the original texts by a translation', async () => {
+    const calls = mock(() => video({ defaultLanguage: 'en-US' }));
+    await expect(
+      new YoutubeProvider().addVideoLanguage('token', 'v1', 'tr', english)
+    ).rejects.toThrow('The texts of the video itself are in this language');
+    expect(calls).toHaveLength(1);
+  });
+
+  it('says that a video is gone', async () => {
+    mock(() => ({ items: [] }));
+    await expect(
+      new YoutubeProvider().videoTexts('token', 'v1')
+    ).rejects.toThrow('The video was not found on YouTube');
+    await expect(
+      new YoutubeProvider().addVideoLanguage('token', 'v1', 'tr', english)
+    ).rejects.toThrow('The video was not found on YouTube');
   });
 });

@@ -1,11 +1,14 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  ChannelComment,
+  ChannelReply,
   ChannelVideo,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
   SocialProvider,
+  VideoTexts,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration } from '@prisma/client';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -24,7 +27,7 @@ import {
   rangeReadFailure,
   stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
-import { sumBy } from 'lodash';
+import { chunk, sortBy, sumBy } from 'lodash';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -128,6 +131,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   editor = 'normal' as const;
   captionsLanguage = 'tr';
+  replyMaxLength = 10000;
   maxLength() {
     return 5000;
   }
@@ -902,25 +906,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     captions: { srt: string; language: string; name?: string },
     integration: Integration
   ): Promise<'uploaded' | 'exists'> {
-    // an automatic (ASR) track does not count, a manual one is never doubled
-    const exists = async () => {
-      const { items } = await (
-        await this.fetch(
-          `https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId=${encodeURIComponent(
-            videoId
-          )}`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
-        )
-      ).json();
-      return (items || []).some(
-        (item: any) =>
-          String(item.snippet?.language).toLowerCase() ===
-            captions.language.toLowerCase() &&
-          String(item.snippet?.trackKind).toLowerCase() !== 'asr'
+    // a manual track is never doubled
+    const exists = async () =>
+      (await this.captionTracks(accessToken, videoId)).some(
+        (track) =>
+          String(track.snippet?.language).toLowerCase() ===
+          captions.language.toLowerCase()
       );
-    };
     if (await exists()) {
       return 'exists';
     }
@@ -966,6 +958,148 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     }
 
     return 'uploaded';
+  }
+
+  private async read(accessToken: string, path: string) {
+    return (
+      await this.fetch(`https://www.googleapis.com/youtube/v3/${path}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    ).json();
+  }
+
+  // tr and tr-TR are the same language to translate
+  private sameLanguage(...codes: unknown[]) {
+    const [first, second] = codes.map(
+      (code) => String(code).toLowerCase().split('-')[0]
+    );
+    return first === second;
+  }
+
+  // The captions somebody added, not the automatic (ASR) ones
+  private async captionTracks(
+    accessToken: string,
+    videoId: string
+  ): Promise<any[]> {
+    const { items } = await this.read(
+      accessToken,
+      `captions?part=snippet&videoId=${encodeURIComponent(videoId)}`
+    );
+    return (items || []).filter(
+      (item: any) => String(item.snippet?.trackKind).toLowerCase() !== 'asr'
+    );
+  }
+
+  async videoCaptions(accessToken: string, videoId: string, language: string) {
+    const track = (await this.captionTracks(accessToken, videoId)).find(
+      (item) => this.sameLanguage(item.snippet?.language, language)
+    );
+    if (!track) {
+      return '';
+    }
+
+    return (
+      await this.fetch(
+        `https://www.googleapis.com/youtube/v3/captions/${encodeURIComponent(
+          track.id
+        )}?tfmt=srt`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      )
+    ).text();
+  }
+
+  private async publishedVideo(accessToken: string, videoId: string) {
+    const { items } = await this.read(
+      accessToken,
+      `videos?part=snippet,localizations&id=${encodeURIComponent(videoId)}`
+    );
+    if (!items?.length) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'The video was not found on YouTube'
+      );
+    }
+    return items[0];
+  }
+
+  async videoTexts(accessToken: string, videoId: string): Promise<VideoTexts> {
+    const { snippet, localizations } = await this.publishedVideo(
+      accessToken,
+      videoId
+    );
+    const language =
+      snippet.defaultLanguage || snippet.defaultAudioLanguage || '';
+    return {
+      title: snippet.title || '',
+      description: snippet.description || '',
+      language,
+      languageFixed: !!snippet.defaultLanguage,
+      languages: Object.keys(localizations || {}).filter(
+        (code) => code !== language
+      ),
+      maxTitle: 100,
+      maxDescriptionBytes: 5000,
+    };
+  }
+
+  async addVideoLanguage(
+    accessToken: string,
+    videoId: string,
+    from: string,
+    texts: { language: string; title: string; description: string }
+  ) {
+    const { snippet, localizations } = await this.publishedVideo(
+      accessToken,
+      videoId
+    );
+    const { language, title, description } = texts;
+    const known = !!snippet.defaultLanguage;
+    if (known && this.sameLanguage(snippet.defaultLanguage, language)) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'The texts of the video itself are in this language'
+      );
+    }
+
+    await this.fetch(
+      `https://www.googleapis.com/youtube/v3/videos?part=${
+        known ? '' : 'snippet,'
+      }localizations`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify({
+          id: videoId,
+          // YouTube takes other languages once it knows the one of the video,
+          // and an update of the snippet clears what it leaves out
+          ...(known
+            ? {}
+            : {
+                snippet: {
+                  title: snippet.title,
+                  description: snippet.description,
+                  categoryId: snippet.categoryId,
+                  ...(snippet.tags?.length ? { tags: snippet.tags } : {}),
+                  defaultLanguage: from,
+                  defaultAudioLanguage: snippet.defaultAudioLanguage || from,
+                },
+              }),
+          localizations: {
+            ...localizations,
+            [language]: { title, description },
+          },
+        }),
+      }
+    );
   }
 
   // The video is live at this point, so captions that are refused never fail
@@ -1866,12 +2000,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     days: number
   ): Promise<ChannelVideo[]> {
     const since = dayjs().subtract(days, 'day');
-    const read = async (path: string) =>
-      (
-        await this.fetch(`https://www.googleapis.com/youtube/v3/${path}`, {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        })
-      ).json();
+    const read = (path: string) => this.read(accessToken, path);
 
     const channel = await read('channels?part=contentDetails&mine=true');
     const uploads =
@@ -1921,6 +2050,99 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     } while (pageToken && videos.length < MAX_CHANNEL_VIDEOS);
 
     return videos.slice(0, MAX_CHANNEL_VIDEOS);
+  }
+
+  async channelComments(
+    id: string,
+    accessToken: string
+  ): Promise<ChannelComment[]> {
+    const read = (path: string) => this.read(accessToken, path);
+    const reply = ({ id: replyId, snippet }: any): ChannelReply => ({
+      id: String(replyId),
+      text: snippet.textDisplay || '',
+      author: snippet.authorDisplayName || '',
+      createdAt: dayjs(snippet.publishedAt).toISOString(),
+      own: snippet.authorChannelId?.value === id,
+    });
+
+    const { items } = await read(
+      `commentThreads?part=snippet,replies&allThreadsRelatedToChannelId=${encodeURIComponent(
+        id
+      )}&order=time&maxResults=100&textFormat=plainText`
+    );
+    const threads: any[] = items || [];
+
+    const titles: Record<string, string> = {};
+    const videoIds = threads.flatMap(({ snippet }) => snippet.videoId || []);
+    for (const page of chunk([...new Set<string>(videoIds)], 50)) {
+      const videos = await read(`videos?part=snippet&id=${page.join(',')}`);
+      for (const video of videos.items || []) {
+        titles[video.id] = video.snippet?.title || '';
+      }
+    }
+
+    const comments: ChannelComment[] = [];
+    for (const page of chunk(threads, 10)) {
+      comments.push(
+        ...(await Promise.all(
+          page.map(async ({ snippet, replies }) => {
+            const { topLevelComment, videoId, totalReplyCount } = snippet;
+            // the thread has a part of its replies only
+            const all =
+              totalReplyCount > (replies?.comments?.length || 0)
+                ? await read(
+                    `comments?part=snippet&parentId=${encodeURIComponent(
+                      topLevelComment.id
+                    )}&maxResults=100&textFormat=plainText`
+                  ).then(
+                    ({ items: list }) => list,
+                    (err) => {
+                      console.error(
+                        'Could not read all replies of a comment:',
+                        err?.message
+                      );
+                      return replies?.comments;
+                    }
+                  )
+                : replies?.comments;
+            const url = videoId
+              ? `https://www.youtube.com/watch?v=${videoId}`
+              : null;
+
+            return {
+              ...reply(topLevelComment),
+              url: url && `${url}&lc=${topLevelComment.id}`,
+              canReply: !!snippet.canReply,
+              post: { title: titles[videoId] || '', url },
+              replies: sortBy((all || []).map(reply), 'createdAt'),
+            };
+          })
+        ))
+      );
+    }
+    return comments;
+  }
+
+  async replyToComment(
+    accessToken: string,
+    commentId: string,
+    message: string
+  ) {
+    const { id } = await this.fetchOnce(
+      'https://www.googleapis.com/youtube/v3/comments?part=snippet',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify({
+          snippet: { parentId: commentId, textOriginal: message },
+        }),
+      },
+      this.identifier
+    );
+    return { id };
   }
 
   private channelVideo(video: any): ChannelVideo {

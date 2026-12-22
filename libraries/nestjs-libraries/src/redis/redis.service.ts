@@ -18,11 +18,14 @@ class MockRedis {
   }
 
   async set(key: string, value: any, ...options: any[]) {
-    if (options.includes('NX') && this.read(key) !== undefined) {
+    const exists = this.read(key) !== undefined;
+    if (options.includes(exists ? 'NX' : 'XX')) {
       return null;
     }
     this.data.set(key, value);
-    this.expires.delete(key);
+    if (!options.includes('KEEPTTL')) {
+      this.expires.delete(key);
+    }
     if (options.includes('EX')) {
       this.expires.set(
         key,

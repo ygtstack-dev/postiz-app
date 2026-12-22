@@ -97,7 +97,8 @@ export class AiSettingsService {
   // are counted, and none starts that does not fit in the monthly limit.
   async languageModel(
     orgId: string,
-    requested?: string
+    requested?: string,
+    use = 'assistant'
   ): Promise<LanguageModelV3 | undefined> {
     const settings = await this._aiSettingsRepository.getSettings(orgId);
     if (!settings?.apiKey) {
@@ -110,7 +111,8 @@ export class AiSettingsService {
       {
         prepare: provider.prepare,
         errorCode: provider.errorCode,
-        book: (options) => this.book(orgId, id, provider.maxCost(id, options)),
+        book: (options) =>
+          this.book(orgId, id, use, provider.maxCost(id, options)),
       }
     );
   }
@@ -118,6 +120,7 @@ export class AiSettingsService {
   private async book(
     orgId: string,
     model: string,
+    use: string,
     amount: number
   ): Promise<false | BookedCall> {
     const started = Date.now();
@@ -126,6 +129,7 @@ export class AiSettingsService {
       this._logger.log(
         JSON.stringify({
           organization: orgId,
+          use,
           model,
           outcome,
           cost: cost / dollar,

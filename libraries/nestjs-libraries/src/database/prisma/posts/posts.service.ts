@@ -80,6 +80,7 @@ import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validatio
 import { postContentPlainText } from '@gitroom/helpers/utils/sanitize.post.content';
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
 import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
+import { AddVideoLanguageDto } from '@gitroom/nestjs-libraries/dtos/posts/video.languages.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -369,9 +370,8 @@ export class PostsService {
     return { releaseURL: post.releaseURL, pending: true };
   }
 
-  // The channel of the post adds the captions to the video it published; only
-  // the platform's answer reaches the app, never the request (it has the token)
-  async uploadCaptions(orgId: string, postId: string, body: UploadCaptionsDto) {
+  // A post that is live as a video, with its settings
+  private async publishedVideo(orgId: string, postId: string) {
     const post = await this._postRepository.getPostById(postId, orgId);
     if (!post || post.deletedAt || post.integration?.organizationId !== orgId) {
       throw new HttpException(
@@ -402,12 +402,22 @@ export class PostsService {
       );
     }
 
-    let settings: { captions_language?: string } = {};
+    let settings: { captions?: string; captions_language?: string } = {};
     try {
       settings = JSON.parse(post.settings || '{}') || {};
     } catch (e) {
       settings = {};
     }
+    return { post, videoId: post.releaseId, settings };
+  }
+
+  // The channel of the post adds the captions to the video it published; only
+  // the platform's answer reaches the app, never the request (it has the token)
+  async uploadCaptions(orgId: string, postId: string, body: UploadCaptionsDto) {
+    const { post, videoId, settings } = await this.publishedVideo(
+      orgId,
+      postId
+    );
     // a language left out is the one the post was published with, or the
     // one the platform takes first (tr on YouTube, tr_TR on Facebook)
     const language =
@@ -430,7 +440,7 @@ export class PostsService {
       return {
         result: await this._integrationService.uploadCaptions(
           post.integrationId,
-          post.releaseId,
+          videoId,
           { srt: body.captions, language },
           orgId
         ),
@@ -455,6 +465,74 @@ export class PostsService {
 
       throw err;
     }
+  }
+
+  // The texts of the video as they are on the platform now, and the languages
+  // it has them in
+  async videoLanguages(orgId: string, postId: string) {
+    const { post, videoId } = await this.publishedVideo(orgId, postId);
+    const texts = await this._integrationService.videoTexts(
+      orgId,
+      post.integrationId,
+      videoId
+    );
+    return {
+      ...texts,
+      language:
+        texts.language ||
+        this._integrationManager.getSocialIntegration(
+          post.integration?.providerIdentifier
+        )?.captionsLanguage ||
+        '',
+    };
+  }
+
+  // The captions to translate: those the post was published with, else those
+  // of the video
+  async videoCaptions(orgId: string, postId: string, language: string) {
+    const { post, videoId, settings } = await this.publishedVideo(
+      orgId,
+      postId
+    );
+    // tr, tr-TR and tr_TR are the same captions to translate
+    const base = (code?: string) => code?.toLowerCase().split(/[-_]/)[0];
+    if (
+      settings.captions &&
+      base(settings.captions_language) === base(language)
+    ) {
+      return { captions: settings.captions };
+    }
+    return {
+      captions: await this._integrationService.videoCaptions(
+        orgId,
+        post.integrationId,
+        videoId,
+        language
+      ),
+    };
+  }
+
+  async addVideoLanguage(
+    orgId: string,
+    postId: string,
+    { from, captions, ...texts }: AddVideoLanguageDto
+  ) {
+    const { post, videoId } = await this.publishedVideo(orgId, postId);
+    await this._integrationService.addVideoLanguage(
+      orgId,
+      post.integrationId,
+      videoId,
+      from,
+      texts
+    );
+    if (!captions) {
+      return { captions: null };
+    }
+    const { result } = await this.uploadCaptions(orgId, postId, {
+      captions,
+      language: texts.language,
+    });
+    return { captions: result };
   }
 
   async checkPostAnalytics(

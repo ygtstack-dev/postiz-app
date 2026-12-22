@@ -1,6 +1,7 @@
 'use client';
 
 import { ChangeEvent, FC, useCallback } from 'react';
+import { last } from 'lodash';
 import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { Textarea } from '@gitroom/react/form/textarea';
@@ -14,6 +15,26 @@ export const readSrt = async (file: File) => {
   } catch {
     return new TextDecoder('windows-1254').decode(bytes);
   }
+};
+
+// The captions with their timings, a blank line inside of a text is dropped
+export const parseSrt = (srt: string) => {
+  const [head, ...blocks] = `\n${srt
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')}`.split(/\n(?=[ \t]*\d+:[\d:., \t]+-->)/);
+  const isNumber = (line = '') => /^\s*\d+\s*$/.test(line);
+  const numbered = isNumber(last(head.trim().split('\n')));
+  return blocks
+    .map((block, index) => {
+      const [time, ...text] = block.split('\n');
+      const lines = text.filter((line) => line.trim());
+      // the number of the next one stands at the end
+      if (numbered && index < blocks.length - 1 && isNumber(last(lines))) {
+        lines.pop();
+      }
+      return { time: time.trim(), text: lines.join('\n') };
+    })
+    .filter(({ text }) => text);
 };
 
 export const SrtCaptions: FC<{

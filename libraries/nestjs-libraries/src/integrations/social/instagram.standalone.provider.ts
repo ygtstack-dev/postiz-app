@@ -51,6 +51,7 @@ export class InstagramStandaloneProvider
   optionalScopes = ['instagram_business_manage_messages'];
   override maxConcurrentJob = 200; // Instagram standalone has stricter limits
   dto = InstagramDto;
+  replyMaxLength = 2200;
 
   editor = 'normal' as const;
   maxLength() {
@@ -341,6 +342,32 @@ export class InstagramStandaloneProvider
       id,
       accessToken,
       days,
+      'graph.instagram.com'
+    );
+  }
+
+  async channelComments(
+    id: string,
+    accessToken: string,
+    integration: Integration
+  ) {
+    return instagramProvider.channelComments(
+      id,
+      accessToken,
+      integration,
+      'graph.instagram.com'
+    );
+  }
+
+  async replyToComment(
+    accessToken: string,
+    commentId: string,
+    message: string
+  ) {
+    return instagramProvider.replyToComment(
+      accessToken,
+      commentId,
+      message,
       'graph.instagram.com'
     );
   }

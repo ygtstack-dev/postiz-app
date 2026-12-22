@@ -65,6 +65,7 @@ import { AdminStatsRepository } from '@gitroom/nestjs-libraries/database/prisma/
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { AiSettingsRepository } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.repository';
 import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 
 @Global()
 @Module({
@@ -136,6 +137,7 @@ import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-
     AdminStatsService,
     AiSettingsRepository,
     AiSettingsService,
+    AiTextsService,
     PostMetricsRepository,
     PostMetricsService,
     MonitorService,
