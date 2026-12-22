@@ -40,6 +40,8 @@ model Organization {
   sets                Sets[]
   signatures          Signatures[]
   mediaCleanup        MediaCleanup?
+  aiSettings          AiSettings?
+  aiUsage             AiUsage[]
   subscription        Subscription?
   tags                Tags[]
   thirdParty          ThirdParty[]
@@ -853,6 +855,34 @@ model MediaCleanup {
   organization    Organization @relation(fields: [organizationId], references: [id])
 
   @@index([enabled])
+}
+
+// The organization's own key for the assistant
+model AiSettings {
+  organizationId String       @id
+  // encrypted, empty after the key was removed
+  apiKey         String?
+  model          String
+  // US dollars for a calendar month in UTC
+  monthlyLimit   Int
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id])
+}
+
+// What the assistant spent with that key, a row for a month
+model AiUsage {
+  id             String       @id @default(uuid())
+  organizationId String
+  // YYYY-MM in UTC
+  month          String
+  // millionths of a dollar, with the most the running calls can cost
+  spent          Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  organization   Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, month])
 }
 
 model ThirdParty {

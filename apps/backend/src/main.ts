@@ -86,7 +86,15 @@ async function start() {
   });
 
   app.use(cookieParser());
-  app.use(compression());
+  app.use(
+    compression({
+      // a compressed stream only arrives when it is complete: the answer of the
+      // assistant came all at once
+      filter: (req, res) =>
+        !String(res.getHeader('Content-Type')).includes('text/event-stream') &&
+        compression.filter(req, res),
+    })
+  );
   app.useGlobalFilters(new SubscriptionExceptionFilter());
   app.useGlobalFilters(new PostValidationExceptionFilter());
   app.useGlobalFilters(new HttpExceptionFilter());

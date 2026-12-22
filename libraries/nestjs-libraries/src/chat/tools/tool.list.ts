@@ -25,6 +25,9 @@ import { PostsCompareTool } from '@gitroom/nestjs-libraries/chat/tools/posts.com
 import { PostHistoryTool } from '@gitroom/nestjs-libraries/chat/tools/post.history.tool';
 import { BestTimesTool } from '@gitroom/nestjs-libraries/chat/tools/best.times.tool';
 import { PostsScorecardTool } from '@gitroom/nestjs-libraries/chat/tools/posts.scorecard.tool';
+import { OrganizationDataTool } from '@gitroom/nestjs-libraries/chat/tools/organization.data.tool';
+import { ChannelVideosTool } from '@gitroom/nestjs-libraries/chat/tools/channel.videos.tool';
+import { PostActivityTool } from '@gitroom/nestjs-libraries/chat/tools/post.activity.tool';
 import { UploadWidgetTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.tool';
 import { UploadWidgetTicketTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.ticket.tool';
 import { UploadWidgetStatusTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.status.tool';
@@ -46,6 +49,9 @@ export const toolList = [
   PostHistoryTool,
   BestTimesTool,
   PostsScorecardTool,
+  OrganizationDataTool,
+  ChannelVideosTool,
+  PostActivityTool,
   GenerateVideoOptionsTool,
   VideoFunctionTool,
   GenerateVideoTool,

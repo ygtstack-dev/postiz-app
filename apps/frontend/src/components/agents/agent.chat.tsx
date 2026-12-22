@@ -1,6 +1,7 @@
 'use client';
 
 import React, {
+  createContext,
   FC,
   useCallback,
   useContext,
@@ -26,6 +27,15 @@ import {
   MediaPortal,
   PropertiesContext,
 } from '@gitroom/frontend/components/agents/agent';
+import { AssistantErrors } from '@gitroom/frontend/components/agents/assistant.errors';
+import useCookie from 'react-use-cookie';
+import Link from 'next/link';
+import {
+  formatDollars,
+  useAiErrorText,
+  useAiSettings,
+} from '@gitroom/frontend/components/settings/ai-settings.component';
+import { Select } from '@gitroom/react/form/select';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useParams } from 'next/navigation';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
@@ -41,11 +51,24 @@ import { ExistingDataContextProvider } from '@gitroom/frontend/components/launch
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 
+const AssistantContext = createContext({
+  model: '',
+  setModel: (model: string) => {},
+  error: '',
+  setError: (error: string) => {},
+});
+
 export const AgentChat: FC = () => {
   const { backendUrl } = useVariables();
   const params = useParams<{ id: string }>();
   const { properties } = useContext(PropertiesContext);
   const t = useT();
+  const { data: ai } = useAiSettings();
+  const [error, setError] = useState('');
+  const [picked, setModel] = useCookie('assistantModel', '');
+  const model = ai?.models.some((p) => p.id === picked)
+    ? picked
+    : ai?.model || '';
 
   return (
     <CopilotKit
@@ -57,9 +80,11 @@ export const AgentChat: FC = () => {
       agent="postiz"
       properties={{
         integrations: properties,
+        ...(ai?.hasKey ? { model } : {}),
       }}
     >
       <Hooks />
+      <AssistantErrors onError={setError} />
       <LoadMessages id={params.id} />
       <div
         style={
@@ -71,11 +96,16 @@ export const AgentChat: FC = () => {
         className="trz agent bg-newBgColorInner flex flex-col gap-[15px] transition-all flex-1 items-center relative"
       >
         <div className="absolute left-0 w-full h-full pb-[20px]">
-          <CopilotChat
-            className="w-full h-full"
-            labels={{
-              title: t('your_assistant', 'Your Assistant'),
-              initial: t('agent_welcome_message', `Hello, I am your Postiz agent 🙌🏻.
+          <AssistantContext.Provider
+            value={{ model, setModel, error, setError }}
+          >
+            <CopilotChat
+              className="w-full h-full"
+              labels={{
+                title: t('your_assistant', 'Your Assistant'),
+                initial: t(
+                  'agent_welcome_message',
+                  `Hello, I am your Postiz agent 🙌🏻.
               
 I can schedule a post or multiple posts to multiple channels and generate pictures and videos.
 
@@ -84,14 +114,81 @@ You can select the channels you want to use from the left menu.
 You can see your previous conversations from the right menu.
 
 You can also use me as an MCP Server, check Settings >> Agents / Dev
-`),
-            }}
-            UserMessage={Message}
-            Input={NewInput}
-          />
+`
+                ),
+              }}
+              UserMessage={Message}
+              Input={NewInput}
+            />
+          </AssistantContext.Provider>
         </div>
       </div>
     </CopilotKit>
+  );
+};
+
+// The model of the chat and what the month cost so far, above the input
+const AssistantStatus: FC<{ inProgress: boolean }> = ({ inProgress }) => {
+  const t = useT();
+  const errorText = useAiErrorText();
+  const { data, mutate } = useAiSettings();
+  const { model, setModel, error } = useContext(AssistantContext);
+  const wasInProgress = useRef(false);
+
+  useEffect(() => {
+    if (wasInProgress.current && !inProgress) {
+      mutate();
+    }
+    wasInProgress.current = inProgress;
+  }, [inProgress]);
+
+  const notConfigured = !!data && !data.configured;
+
+  const settings = (
+    <Link href="/settings?tab=global_settings" className="underline">
+      {t('open_settings', 'Open the settings')}
+    </Link>
+  );
+
+  return (
+    <div className="flex flex-col gap-[8px] px-[24px] pb-[8px] mobile:px-[14px]">
+      {(notConfigured || !!error) && (
+        <div
+          role="alert"
+          className="flex flex-wrap gap-x-[8px] text-[14px] text-red-400"
+        >
+          <div>{errorText(notConfigured ? 'ai_not_configured' : error)}</div>
+          {settings}
+        </div>
+      )}
+      {data?.hasKey && (
+        <div className="flex flex-wrap items-center justify-between gap-[8px]">
+          <Select
+            label=""
+            name="assistantModel"
+            disableForm={true}
+            hideErrors={true}
+            className="!h-[32px] !px-[8px] !text-[12px]"
+            aria-label={t('assistant_model', 'Model of the assistant')}
+            value={model}
+            onChange={(event) => setModel(event.target.value)}
+          >
+            {data.models.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+          <div className="text-[12px] text-textItemBlur">
+            {t('assistant_spent', 'This month: {{spent}} of {{limit}}', {
+              interpolation: { escapeValue: false },
+              spent: formatDollars(data.spent),
+              limit: formatDollars(data.monthlyLimit || 0, 0),
+            })}
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -198,8 +295,10 @@ const NewInput: FC<InputProps> = (props) => {
   const [media, setMedia] = useState([] as { path: string; id: string }[]);
   const [value, setValue] = useState('');
   const { properties } = useContext(PropertiesContext);
+  const { setError } = useContext(AssistantContext);
   return (
     <>
+      <AssistantStatus inProgress={props.inProgress} />
       <MediaPortal
         value={value}
         media={media}
@@ -209,6 +308,7 @@ const NewInput: FC<InputProps> = (props) => {
         {...props}
         onChange={setValue}
         onSend={(text) => {
+          setError('');
           const send = props.onSend(
             text +
               (media.length > 0

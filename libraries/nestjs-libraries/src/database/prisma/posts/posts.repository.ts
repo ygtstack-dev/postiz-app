@@ -1485,6 +1485,39 @@ export class PostsRepository {
     });
   }
 
+  // of posts that still exist, newest first
+  getOrganizationComments(orgId: string) {
+    return this._comments.model.comments.findMany({
+      where: {
+        organizationId: orgId,
+        deletedAt: null,
+        post: {
+          deletedAt: null,
+        },
+      },
+      select: {
+        id: true,
+        postId: true,
+        content: true,
+        displayName: true,
+        anchorQuote: true,
+        resolvedAt: true,
+        createdAt: true,
+        userId: true,
+        user: {
+          select: {
+            name: true,
+            lastName: true,
+          },
+        },
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      take: 1000,
+    });
+  }
+
   getCommentById(id: string) {
     return this._comments.model.comments.findFirst({
       where: {

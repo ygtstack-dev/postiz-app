@@ -1340,6 +1340,10 @@ export class IntegrationService {
     return this._integrationRepository.updateCustomerName(orgId, id, name);
   }
 
+  getOrganizationPlugs(org: string) {
+    return this._integrationRepository.getOrganizationPlugs(org);
+  }
+
   getPlugsByIntegrationId(org: string, integrationId: string) {
     return this._integrationRepository.getPlugsByIntegrationId(
       org,

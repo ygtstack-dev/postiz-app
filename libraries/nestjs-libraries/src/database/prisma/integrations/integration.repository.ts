@@ -1186,6 +1186,30 @@ export class IntegrationRepository {
     });
   }
 
+  getOrganizationPlugs(org: string) {
+    return this._plugs.model.plugs.findMany({
+      where: {
+        organizationId: org,
+        integration: {
+          deletedAt: null,
+        },
+      },
+      select: {
+        id: true,
+        plugFunction: true,
+        activated: true,
+        data: true,
+        integration: {
+          select: {
+            id: true,
+            name: true,
+            providerIdentifier: true,
+          },
+        },
+      },
+    });
+  }
+
   getPlugsByIntegrationId(org: string, id: string) {
     return this._plugs.model.plugs.findMany({
       where: {

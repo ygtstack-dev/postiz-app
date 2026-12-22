@@ -2709,6 +2709,10 @@ export class PostsService {
     }
   }
 
+  getOrganizationComments(orgId: string) {
+    return this._postRepository.getOrganizationComments(orgId);
+  }
+
   getTags(orgId: string) {
     return this._postRepository.getTags(orgId);
   }

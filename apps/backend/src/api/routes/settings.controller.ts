@@ -17,6 +17,8 @@ import { AddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/add.te
 import { AdminAddTeamMemberDto } from '@gitroom/nestjs-libraries/dtos/settings/admin.add.team.member.dto';
 import { UpdateTeamMemberRoleDto } from '@gitroom/nestjs-libraries/dtos/settings/update.team.member.role.dto';
 import { ShortlinkPreferenceDto } from '@gitroom/nestjs-libraries/dtos/settings/shortlink-preference.dto';
+import { AiSettingsDto } from '@gitroom/nestjs-libraries/dtos/settings/ai.settings.dto';
+import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 
@@ -24,7 +26,8 @@ import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/p
 @Controller('/settings')
 export class SettingsController {
   constructor(
-    private _organizationService: OrganizationService
+    private _organizationService: OrganizationService,
+    private _aiSettingsService: AiSettingsService
   ) {}
 
   @Get('/team')
@@ -106,5 +109,25 @@ export class SettingsController {
       org.id,
       body.shortlink
     );
+  }
+
+  @Get('/ai')
+  async getAiSettings(@GetOrgFromRequest() org: Organization) {
+    return this._aiSettingsService.get(org.id);
+  }
+
+  @Put('/ai')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async saveAiSettings(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: AiSettingsDto
+  ) {
+    return this._aiSettingsService.save(org.id, body);
+  }
+
+  @Delete('/ai')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async removeAiKey(@GetOrgFromRequest() org: Organization) {
+    return this._aiSettingsService.removeKey(org.id);
   }
 }

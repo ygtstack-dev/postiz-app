@@ -2,6 +2,7 @@ import {
   Logger,
   Controller,
   Get,
+  HttpException,
   Post,
   Req,
   Res,
@@ -10,12 +11,14 @@ import {
 } from '@nestjs/common';
 import {
   CopilotRuntime,
+  CopilotServiceAdapter,
   OpenAIAdapter,
   copilotRuntimeNodeHttpEndpoint,
 } from '@copilotkit/runtime';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { Organization } from '@prisma/client';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
+import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { MastraAgent } from '@ag-ui/mastra';
 import { MastraService } from '@gitroom/nestjs-libraries/chat/mastra.service';
 import { Request, Response } from 'express';
@@ -27,6 +30,8 @@ export type ChannelsContext = {
   integrations: string;
   organization: string;
   ui: string;
+  ownKey: string;
+  model: string;
 };
 
 // the copilot runtime writes its own CORS headers on the response, keep them aligned with main.ts
@@ -42,28 +47,48 @@ const copilotCors = () => ({
 export class CopilotController {
   constructor(
     private _subscriptionService: SubscriptionService,
-    private _mastraService: MastraService
+    private _mastraService: MastraService,
+    private _aiSettingsService: AiSettingsService
   ) {}
+
+  // The model of the organization's own key, nothing when the one of the
+  // server is used
+  private async ownModel(organization: Organization) {
+    const model = await this._aiSettingsService.languageModel(organization.id);
+    if (!model && !process.env.OPENAI_API_KEY) {
+      Logger.warn('No AI key is set, chat functionality will not work');
+      throw new HttpException(
+        { code: 'ai_not_configured', message: 'No AI key is set' },
+        400
+      );
+    }
+    return model;
+  }
+
   @Post('/chat')
   @CheckPolicies([AuthorizationActions.Create, Sections.AI])
-  chatAgent(@Req() req: Request, @Res() res: Response) {
-    if (
-      process.env.OPENAI_API_KEY === undefined ||
-      process.env.OPENAI_API_KEY === ''
-    ) {
-      Logger.warn('OpenAI API key not set, chat functionality will not work');
-      return;
+  async chatAgent(
+    @Req() req: Request,
+    @Res() res: Response,
+    @GetOrgFromRequest() organization: Organization
+  ) {
+    const model = await this.ownModel(organization);
+    const serviceAdapter: CopilotServiceAdapter = new OpenAIAdapter({
+      model: 'gpt-6.2-sol',
+    });
+    if (model) {
+      serviceAdapter.getLanguageModel = () => model;
     }
 
     const copilotRuntimeHandler = copilotRuntimeNodeHttpEndpoint({
       endpoint: '/copilot/chat',
       cors: copilotCors(),
       runtime: new CopilotRuntime(),
-      serviceAdapter: new OpenAIAdapter({
-        model: 'gpt-6.2-sol',
-      }),
+      serviceAdapter,
     });
 
+    // nginx passes the answer on as it is written
+    res.setHeader('X-Accel-Buffering', 'no');
     return copilotRuntimeHandler(req, res);
   }
 
@@ -74,13 +99,7 @@ export class CopilotController {
     @Res() res: Response,
     @GetOrgFromRequest() organization: Organization
   ) {
-    if (
-      process.env.OPENAI_API_KEY === undefined ||
-      process.env.OPENAI_API_KEY === ''
-    ) {
-      Logger.warn('OpenAI API key not set, chat functionality will not work');
-      return;
-    }
+    const ownModel = await this.ownModel(organization);
     const mastra = await this._mastraService.mastra();
     const requestContext = new RequestContext<ChannelsContext>();
     requestContext.set(
@@ -90,6 +109,13 @@ export class CopilotController {
 
     requestContext.set('organization', JSON.stringify(organization));
     requestContext.set('ui', 'true');
+    if (ownModel) {
+      requestContext.set('ownKey', 'true');
+    }
+    const model = req?.body?.body?.forwardedProps?.model;
+    if (typeof model === 'string') {
+      requestContext.set('model', model);
+    }
 
     const agents = MastraAgent.getLocalAgents({
       resourceId: organization.id,
@@ -110,6 +136,8 @@ export class CopilotController {
       }),
     });
 
+    // nginx passes the answer on as it is written
+    res.setHeader('X-Accel-Buffering', 'no');
     return copilotRuntimeHandler(req, res);
   }
 
