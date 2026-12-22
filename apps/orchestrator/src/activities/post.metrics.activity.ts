@@ -12,4 +12,16 @@ export class PostMetricsActivity {
   async capturePostMetrics({ cursor }: { cursor?: string }) {
     return this._postMetricsService.capture(cursor);
   }
+
+  // Returns the cursor of the next page of kept numbers, null after the last
+  @ActivityMethod()
+  async completePostMetrics({ cursor }: { cursor?: string }) {
+    return this._postMetricsService.complete(cursor);
+  }
+
+  // Returns the cursor of the next page of organizations, null after the last
+  @ActivityMethod()
+  async sendWeeklySummaries({ cursor }: { cursor?: string }) {
+    return this._postMetricsService.weeklySummaries(cursor);
+  }
 }

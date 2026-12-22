@@ -68,6 +68,9 @@ export function truncateForTemporal(value: any, max: number): string {
 // The newest videos of a channel a provider lists, each may cost it a request
 export const MAX_CHANNEL_VIDEOS = 200;
 
+// the `totalRetries` of a call that must not be sent again by itself
+export const NO_RETRY = 3;
+
 export class RefreshToken extends ApplicationFailure {
   constructor(identifier: string, json: string, body: BodyInit, message = '') {
     super(
@@ -151,6 +154,18 @@ export class BadBody extends ApplicationFailure {
     ]);
   }
 }
+
+// what the platform wrote about a refusal, else the text of the provider
+export const refusalMessage = (err: BadBody) => {
+  try {
+    return (
+      JSON.parse(String((err.details?.[0] as any)?.json))?.error?.message ||
+      err.message
+    );
+  } catch (e) {
+    return err.message;
+  }
+};
 
 export class NotEnoughScopes {
   constructor(
@@ -800,7 +815,7 @@ export abstract class SocialAbstract {
       json = '{}';
     }
 
-    if (totalRetries > 2) {
+    if (totalRetries >= NO_RETRY) {
       // Include the platform's actual response body so the failure is
       // diagnosable, instead of an empty '{}'.
       throw new BadBody(identifier, json, options.body || '{}', message);

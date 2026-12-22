@@ -87,7 +87,9 @@ export class WebhooksService {
         (webhook) =>
           webhook.events.includes(event) &&
           (webhook.integrations.length === 0 ||
-            webhook.integrations.some((i) => i.integration.id === integrationId))
+            webhook.integrations.some(
+              (i) => i.integration.id === integrationId
+            ))
       );
 
       if (webhooks.length === 0) {
@@ -159,13 +161,14 @@ export class WebhooksService {
     }
   }
 
-  // An event with example posts, to an address that may not be saved yet
+  // An event with example posts. Signed only for the saved address: the secret
+  // is shared with nobody else.
   async sendTest(orgId: string, { url, id }: OnlyURL, body: object) {
     const webhook = id
       ? await this._webhooksRepository.getWebhook(orgId, id)
       : null;
     await this.send(
-      { url, secret: webhook?.secret || null },
+      { url, secret: webhook?.url === url ? webhook.secret : null },
       {
         event: 'post.published',
         deliveryId: `test_${makeId(10)}`,
@@ -195,7 +198,7 @@ export class WebhooksService {
                 'sha256',
                 AuthService.fixedDecryption(webhook.secret)
               )
-                .update(`${time}.${body}`)
+                .update(`${time}.${event}.${deliveryId}.${body}`)
                 .digest('hex')}`,
             }
           : {}),

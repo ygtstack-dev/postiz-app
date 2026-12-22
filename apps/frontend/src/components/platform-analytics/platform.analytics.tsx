@@ -11,6 +11,7 @@ import {
 } from '@gitroom/frontend/components/ui/platform.icon.component';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { RenderAnalytics } from '@gitroom/frontend/components/platform-analytics/render.analytics';
+import { Scorecard } from '@gitroom/frontend/components/platform-analytics/analytics.scorecard';
 import dayjs from 'dayjs';
 import { Button } from '@gitroom/react/form/button';
 import { useRouter } from 'next/navigation';
@@ -46,6 +47,7 @@ export const PlatformAnalytics = () => {
   const router = useRouter();
 
   const [current, setCurrent] = useState(0);
+  const [allChannels, setAllChannels] = useState(false);
   const [key, setKey] = useState(7);
   const [refresh, setRefresh] = useState(false);
   const [collapseMenu, setCollapseMenu] = useCookie('collapseMenu', '0');
@@ -78,6 +80,7 @@ export const PlatformAnalytics = () => {
   const currentIntegration = useMemo(() => {
     return sortedIntegrations[current];
   }, [current, sortedIntegrations]);
+  const selectedId = allChannels ? '' : currentIntegration?.id;
   const options = useMemo(() => {
     if (!currentIntegration) {
       return [];
@@ -180,6 +183,36 @@ export const PlatformAnalytics = () => {
             </div>
           </div>
           <div className="flex gap-[15px] mobile:gap-[12px] flex-col mobile:flex-row mobile:overflow-x-auto mobile:ps-[12px] mobile:pt-[6px] mobile:pb-[6px] scrollbar scrollbar-thumb-fifth scrollbar-track-newBgColor">
+            <button
+              type="button"
+              aria-pressed={allChannels}
+              onClick={() => setAllChannels(true)}
+              title={t('analytics_all_channels', 'All channels')}
+              className={clsx(
+                'flex gap-[12px] items-center text-start group-[.sidebar]:justify-center hover:bg-boxHover focus-visible:bg-boxHover rounded-e-[8px] mobile:shrink-0',
+                !allChannels && 'opacity-60 hover:opacity-100'
+              )}
+            >
+              <span className="w-[36px] h-[36px] shrink-0 flex items-center justify-center rounded-[8px] bg-btnSimple text-btnText">
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                >
+                  <path
+                    d="M2 13.5V8.5M6 13.5V2.5M10 13.5V6M14 13.5V10"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              </span>
+              <span className="flex-1 whitespace-nowrap text-ellipsis overflow-hidden group-[.sidebar]:hidden mobile:hidden">
+                {t('analytics_all_channels', 'All channels')}
+              </span>
+            </button>
             {sortedIntegrations.map((integration, index) => (
               <div
                 key={integration.id}
@@ -195,12 +228,13 @@ export const PlatformAnalytics = () => {
                   setTimeout(() => {
                     setRefresh(false);
                   }, 10);
+                  setAllChannels(false);
                   setCurrent(index);
                 }}
                 className={clsx(
                   'flex gap-[12px] items-center group/profile justify-center hover:bg-boxHover rounded-e-[8px] mobile:shrink-0',
-                  currentIntegration.id !== integration.id && 'cursor-pointer',
-                  currentIntegration.id !== integration.id &&
+                  selectedId !== integration.id && 'cursor-pointer',
+                  selectedId !== integration.id &&
                     !isBrandMark(integration.identifier) &&
                     'opacity-20 hover:opacity-100'
                 )}
@@ -249,7 +283,7 @@ export const PlatformAnalytics = () => {
                     className={clsx(
                       'rounded-[8px]',
                       isBrandMark(integration.identifier) &&
-                        (currentIntegration.id !== integration.id
+                        (selectedId !== integration.id
                           ? 'opacity-20 group-hover/profile:opacity-100'
                           : integration.disabled && 'opacity-50')
                     )}
@@ -269,7 +303,7 @@ export const PlatformAnalytics = () => {
                     iconClassName="z-10 rounded-[8px] border border-fifth"
                     markClassName={clsx(
                       'z-[201] -mb-[5px] -me-[3px] bg-newBgColorInner group-hover/profile:bg-boxHover',
-                      currentIntegration.id !== integration.id &&
+                      selectedId !== integration.id &&
                         'hidden group-hover/profile:flex'
                     )}
                   />
@@ -277,7 +311,7 @@ export const PlatformAnalytics = () => {
                 <div
                   className={clsx(
                     'flex-1 whitespace-nowrap text-ellipsis overflow-hidden group-[.sidebar]:hidden mobile:hidden',
-                    currentIntegration.id !== integration.id &&
+                    selectedId !== integration.id &&
                       isBrandMark(integration.identifier)
                       ? 'opacity-20 group-hover/profile:opacity-100'
                       : integration.disabled && 'opacity-50'
@@ -291,7 +325,8 @@ export const PlatformAnalytics = () => {
         </div>
       </div>
       <div className="bg-newBgColorInner flex-1 min-w-0 flex-col flex p-[20px] mobile:p-[12px] gap-[12px]">
-        {!!options.length && (
+        {allChannels && <Scorecard />}
+        {!allChannels && !!options.length && (
           <div className="flex-1 flex flex-col gap-[14px]">
             <div className="flex items-center justify-between gap-[12px] mobile:flex-col mobile:items-stretch">
               <div className="flex flex-col min-w-0">

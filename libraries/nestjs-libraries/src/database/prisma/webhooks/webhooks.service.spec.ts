@@ -188,7 +188,9 @@ describe('WebhooksService', () => {
     expect(Math.abs(Date.now() / 1000 - Number(time))).toBeLessThan(5);
     expect(hash).toBe(
       createHmac('sha256', secret)
-        .update(`${time}.${delivery.body}`)
+        .update(
+          `${time}.${delivery.event}.${delivery.deliveryId}.${delivery.body}`
+        )
         .digest('hex')
     );
   });
@@ -243,8 +245,8 @@ describe('WebhooksService', () => {
 
   it('signs a test of a saved webhook of the organization only', async () => {
     const secret = AuthService.fixedEncryption('whsec_test');
-    const url = 'https://hooks.example/edited';
-    const signature = async (org: string, id?: string) => {
+    const saved = hook({ secret }).url;
+    const signature = async (org: string, id?: string, url = saved) => {
       const fetchMock = answer(200);
       await setup([hook({ secret })]).service.sendTest(org, { url, id }, [
         { id: 'a' },
@@ -258,6 +260,9 @@ describe('WebhooksService', () => {
     expect(await signature('org-1', 'hook-1')).toMatch(/^t=\d+,v1=/);
     expect(await signature('org-1')).toBeUndefined();
     expect(await signature('org-2', 'hook-1')).toBeUndefined();
+    expect(
+      await signature('org-1', 'hook-1', 'https://hooks.example/edited')
+    ).toBeUndefined();
   });
 
   it('stops for a webhook that was deleted or left the event', async () => {

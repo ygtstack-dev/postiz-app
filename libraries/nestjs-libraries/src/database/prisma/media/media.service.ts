@@ -24,6 +24,7 @@ import { MediaProcessorJob } from '@gitroom/nestjs-libraries/upload/media.proces
 import { extname } from 'path';
 import { Readable } from 'stream';
 import { randomBytes } from 'crypto';
+import { chunk } from 'lodash';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import {
@@ -33,6 +34,7 @@ import {
 
 const CLEANUP_PAGE = 20;
 const CLEANUP_POSTS_PAGE = 500;
+const CLEANUP_FILES_AT_ONCE = 50;
 // an organization is cleaned once a day: the workflow looks every hour, the
 // ten minutes let the look a day later find it due even when it came early
 const CLEANUP_EVERY = (24 * 60 - 10) * 60 * 1000;
@@ -41,6 +43,10 @@ const CLEANUP_EVERY = (24 * 60 - 10) * 60 * 1000;
 const MEDIA_LOCK_SECONDS = 30;
 const MEDIA_LOCK_WAIT = (MEDIA_LOCK_SECONDS + 5) * 1000;
 const MEDIA_LOCK_POLL = 50;
+const MEDIA_LOCK_ANSWER = 5000;
+// a holder whose time ended must not delete the lock of the next one
+const MEDIA_UNLOCK =
+  "return redis.call('get', KEYS[1]) == ARGV[1] and redis.call('del', KEYS[1])";
 // the cleanup pauses after each file so a save waiting for the lock gets it
 const CLEANUP_PAUSE = 100;
 
@@ -152,10 +158,10 @@ export class MediaService {
   }
 
   // Media deleted from the library whose file is gone too, as the media
-  // cleanup leaves them; a deleted media keeps its file otherwise, and a
-  // storage that can't look at its files is trusted
+  // cleanup leaves them; a deleted media keeps its file otherwise, also while
+  // the storage can't tell
   async unavailableMedia(org: string, ids: string[], paths: string[] = []) {
-    if ((!ids.length && !paths.length) || !this.storage.fileSize) {
+    if (!ids.length && !paths.length) {
       return [];
     }
     const unavailable: string[] = [];
@@ -164,9 +170,7 @@ export class MediaService {
       ids,
       paths
     )) {
-      const size = await this.storage
-        .fileSize(media.path)
-        .catch((): undefined => undefined);
+      const size = await this.storage.fileSize(media.path).catch(() => 0);
       if (size === undefined) {
         unavailable.push(media.id);
       }
@@ -224,27 +228,34 @@ export class MediaService {
 
   // Runs a save of the organization's posts while the media cleanup can't
   // delete one of its files: the cleanup would not see the post it adds. A
-  // save never fails for the lock, it runs anyway when it can't get it.
+  // save never fails for the lock, it runs anyway when it can't get it, and
+  // takes none in an organization without the cleanup.
   async holdMediaCleanup<T>(org: string, run: () => Promise<T>) {
-    const token = await this.lockMediaCleanup(org);
+    if (!(await this.getCleanup(org)).enabled) {
+      return run();
+    }
+    const lock = await this.lockMediaCleanup(org);
     try {
       return await run();
     } finally {
-      await this.unlockMediaCleanup(org, token);
+      await this.unlockMediaCleanup(org, lock?.token);
     }
   }
 
   private async lockMediaCleanup(org: string) {
     const token = makeId(20);
     const until = Date.now() + MEDIA_LOCK_WAIT;
+    let taken = Date.now();
     try {
       while (
-        !(await ioRedis.set(
-          `media_cleanup_lock:${org}`,
-          token,
-          'EX',
-          MEDIA_LOCK_SECONDS,
-          'NX'
+        !(await this.answered(
+          ioRedis.set(
+            `media_cleanup_lock:${org}`,
+            token,
+            'EX',
+            MEDIA_LOCK_SECONDS,
+            'NX'
+          )
         ))
       ) {
         if (Date.now() > until) {
@@ -252,8 +263,9 @@ export class MediaService {
           return null;
         }
         await timer(MEDIA_LOCK_POLL);
+        taken = Date.now();
       }
-      return token;
+      return { token, taken };
     } catch (err) {
       console.error(
         `Could not take the media cleanup lock of ${org}:`,
@@ -263,13 +275,34 @@ export class MediaService {
     }
   }
 
-  private async unlockMediaCleanup(org: string, token: string | null) {
+  private async unlockMediaCleanup(org: string, token?: string) {
+    if (!token) {
+      return;
+    }
     try {
-      if (token && (await ioRedis.get(`media_cleanup_lock:${org}`)) === token) {
-        await ioRedis.del(`media_cleanup_lock:${org}`);
-      }
+      await this.answered(
+        ioRedis.eval(MEDIA_UNLOCK, 1, `media_cleanup_lock:${org}`, token)
+      );
     } catch (err) {
       /** it ends with its time **/
+    }
+  }
+
+  // without a connection a command waits for the next one, however long
+  private async answered<T>(command: Promise<T>) {
+    let timeout: NodeJS.Timeout;
+    try {
+      return await Promise.race([
+        command,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error('Redis did not answer')),
+            MEDIA_LOCK_ANSWER
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeout!);
     }
   }
 
@@ -310,35 +343,41 @@ export class MediaService {
   ) {
     let deleted = 0;
     let bytes = 0;
-    for (const media of await this.cleanableMedia(org, days)) {
-      if (media.kind === 'unattached' && !unattached) {
-        continue;
-      }
-      const token = await this.lockMediaCleanup(org);
-      if (!token) {
-        continue;
-      }
-      try {
-        const cleanup = await this.getCleanup(org);
-        if (!cleanup.enabled) {
-          break;
+    let finished = false;
+    try {
+      for (const media of await this.cleanableMedia(org, days)) {
+        if (media.kind === 'unattached' && !unattached) {
+          continue;
         }
-        const freed = await this.cleanupFile(
-          org,
-          media,
-          cleanup.days,
-          cleanup.unattached
-        );
-        if (freed !== null) {
-          deleted++;
-          bytes += freed;
+        const lock = await this.lockMediaCleanup(org);
+        if (!lock) {
+          continue;
         }
-      } finally {
-        await this.unlockMediaCleanup(org, token);
+        try {
+          const cleanup = await this.getCleanup(org);
+          if (!cleanup.enabled) {
+            break;
+          }
+          const freed = await this.cleanupFile(
+            org,
+            media,
+            cleanup.days,
+            cleanup.unattached,
+            lock.taken
+          );
+          if (freed !== null) {
+            deleted++;
+            bytes += freed;
+          }
+        } finally {
+          await this.unlockMediaCleanup(org, lock.token);
+        }
+        await timer(CLEANUP_PAUSE);
       }
-      await timer(CLEANUP_PAUSE);
+      finished = true;
+    } finally {
+      await this._mediaRepository.recordCleanup(org, deleted, bytes, finished);
     }
-    await this._mediaRepository.recordCleanup(org, deleted, bytes);
   }
 
   // the uses and the media are read again, a post may have taken the file
@@ -349,7 +388,8 @@ export class MediaService {
     org: string,
     media: CleanupMedia & { bytes: number },
     days: number,
-    unattached: boolean
+    unattached: boolean,
+    locked: number
   ) {
     const {
       media: current,
@@ -372,6 +412,11 @@ export class MediaService {
       posts.map((post) => this.asPublished(post, threads)),
       days
     );
+    // a save goes on once the lock ends, its post is not in this answer
+    if (Date.now() - locked > (MEDIA_LOCK_SECONDS * 1000) / 2) {
+      console.error(`Media ${media.id} took too long to check, it stays`);
+      return null;
+    }
     if (
       !kind ||
       (kind === 'unattached' && !unattached) ||
@@ -394,25 +439,17 @@ export class MediaService {
 
   // The files of the organization its posts no longer need, with why, the
   // posts read once a page for all of them. A media that is already deleted
-  // counts while its file is there, a storage has to be able to tell that.
+  // counts while its file is there.
   private async cleanableMedia(org: string, days: number) {
-    const candidates = [];
     const library = await this._mediaRepository.cleanupCandidates(org);
-    for (const media of library) {
-      if (
-        this.storage.isStoredUrl(media.path) &&
-        (!media.deletedAt ||
-          (await this.storage.fileSize?.(media.path).catch(() => undefined)))
-      ) {
-        candidates.push(media);
-      }
-    }
+    const candidates = library.filter((media) =>
+      this.storage.isStoredUrl(media.path)
+    );
     if (!candidates.length) {
       return [];
     }
 
-    const named = (media: { id: string; path: string }, text?: string | null) =>
-      !!text && (text.includes(media.id) || text.includes(media.path));
+    const namedIn = this.mediaFinder(candidates);
     const uses = new Map(
       candidates.map((media) => [media.id, [] as MediaUse[]])
     );
@@ -427,10 +464,8 @@ export class MediaService {
       );
       for (const { image, settings, content, ...post } of posts) {
         this.addToThread(threads, post);
-        for (const media of candidates) {
-          if ([image, settings, content].some((text) => named(media, text))) {
-            uses.get(media.id)!.push(post);
-          }
+        for (const id of namedIn([image, settings, content])) {
+          uses.get(id)!.push(post);
         }
       }
       cursor =
@@ -439,18 +474,16 @@ export class MediaService {
           : undefined;
     } while (cursor);
 
-    const keepers = await this._mediaRepository.organizationKeepers(org);
+    const kept = namedIn(await this._mediaRepository.organizationKeepers(org));
     // a cover stays as long as a video of the library has it
     const covers = new Set(
       library
         .filter((media) => !media.deletedAt && media.thumbnail !== media.path)
         .map((media) => media.thumbnail)
     );
-    const cleanable: (CleanupMedia & { bytes: number; kind: CleanupKind })[] =
-      [];
-    for (const media of candidates) {
+    const cleanable = candidates.flatMap((media) => {
       const kind =
-        covers.has(media.path) || keepers.some((text) => named(media, text))
+        covers.has(media.path) || kept.has(media.id)
           ? null
           : this.cleanupKind(
               media,
@@ -459,25 +492,61 @@ export class MediaService {
                 .map((post) => this.asPublished(post, threads)),
               days
             );
-      if (!kind) {
-        continue;
-      }
+      return kind ? [{ media, kind }] : [];
+    });
 
-      const size = await this.storage
-        .fileSize?.(media.path)
-        .catch((): undefined => undefined);
-      cleanable.push({
-        id: media.id,
-        path: media.path,
-        createdAt: media.createdAt,
-        detachedAt: media.detachedAt,
-        deletedAt: media.deletedAt,
-        bytes: size ?? media.fileSize,
-        kind,
+    const files: (CleanupMedia & { bytes: number; kind: CleanupKind })[] = [];
+    for (const page of chunk(cleanable, CLEANUP_FILES_AT_ONCE)) {
+      const sizes = await Promise.all(
+        page.map(({ media }) =>
+          this.storage.fileSize(media.path).catch((): undefined => undefined)
+        )
+      );
+      page.forEach(({ media, kind }, index) => {
+        if (media.deletedAt && !sizes[index]) {
+          return;
+        }
+        files.push({
+          id: media.id,
+          path: media.path,
+          createdAt: media.createdAt,
+          detachedAt: media.detachedAt,
+          deletedAt: media.deletedAt,
+          bytes: sizes[index] ?? media.fileSize,
+          kind,
+        });
       });
     }
 
-    return cleanable;
+    return files;
+  }
+
+  // Answers the ids of the media some texts name, by their id or their path.
+  // The words of a text are looked up, searching each text for each file
+  // blocked the process for seconds in a large library.
+  private mediaFinder(library: { id: string; path: string }[]) {
+    const words = (text: string) => text.match(/[\w-]+/g) || [];
+    const byWord = new Map<string, { id: string; path: string }[]>();
+    for (const media of library) {
+      const [file] = words(media.path.split('/').pop()!);
+      for (const word of new Set([media.id, file])) {
+        byWord.set(word, [...(byWord.get(word) || []), media]);
+      }
+    }
+
+    return (texts: (string | null | undefined)[]) => {
+      const named = new Set<string>();
+      for (const text of texts) {
+        for (const word of new Set(words(text || ''))) {
+          for (const { id, path } of byWord.get(word) || []) {
+            if (word === id || text!.includes(path)) {
+              named.add(id);
+            }
+          }
+        }
+      }
+      return named;
+    };
   }
 
   private addToThread(threads: Threads, post: MediaUse) {

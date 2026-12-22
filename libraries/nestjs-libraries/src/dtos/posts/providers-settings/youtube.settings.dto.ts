@@ -12,6 +12,7 @@ import {
   Min,
   MinLength,
   registerDecorator,
+  Validate,
   ValidateIf,
   ValidateNested,
   ValidationArguments,
@@ -80,6 +81,18 @@ export function IsYoutubeTagsLength(validationOptions?: ValidationOptions) {
       validator: IsYoutubeTagsLengthConstraint,
     });
   };
+}
+
+@ValidatorConstraint({ name: 'youtubeTakesComments', async: false })
+class TakesYoutubeCommentsConstraint implements ValidatorConstraintInterface {
+  validate(_value: unknown, args: ValidationArguments): boolean {
+    const { type, selfDeclaredMadeForKids } = args.object as YoutubeSettingsDto;
+    return type !== 'private' && selfDeclaredMadeForKids !== 'yes';
+  }
+
+  defaultMessage(_args: ValidationArguments): string {
+    return 'YouTube takes no comments on a private video or one made for kids.';
+  }
 }
 
 export class YoutubeTagsSettings {
@@ -187,6 +200,7 @@ export class YoutubeSettingsDto {
   playlistId?: string;
 
   @IsOptional()
+  @ValidateIf((p) => !!p.playlistId)
   @IsInt()
   @Min(0)
   @JSONSchema({
@@ -223,6 +237,7 @@ export class YoutubeSettingsDto {
   captions_language?: string;
 
   @IsOptional()
+  @ValidateIf((p) => !!p.captions)
   @IsString()
   @MaxLength(150)
   @JSONSchema({
@@ -230,4 +245,31 @@ export class YoutubeSettingsDto {
       'Name of the caption track shown to viewers next to its language. Empty by default',
   })
   captions_name?: string;
+
+  @IsOptional()
+  // without a playlist it is not used, and its field is hidden
+  @ValidateIf((p) => !!p.playlistId && !!p.next_video_label)
+  @IsString()
+  @MaxLength(100)
+  // YouTube refuses the two characters in a description
+  @Matches(/^[^<>\r\n]*$/, {
+    message: 'The text of the link cannot contain <, > or a line break.',
+  })
+  @JSONSchema({
+    description:
+      'Text before the link to this video (for example "Next episode"), added to the description of the public video published before it in the playlist of playlistId. Nothing is added when empty, without a playlist or when this video is not public. A failure to add it does not fail the post',
+  })
+  next_video_label?: string;
+
+  @IsOptional()
+  @ValidateIf((p) => !!p.first_comment)
+  @IsString()
+  // YouTube takes 10,000, but it travels with the post through the publish workflow
+  @MaxLength(2000)
+  @Validate(TakesYoutubeCommentsConstraint)
+  @JSONSchema({
+    description:
+      'Comment the channel writes under the video once it is uploaded. Not for a private video or one made for kids, YouTube takes no comments there. A failure to write it does not fail the post',
+  })
+  first_comment?: string;
 }

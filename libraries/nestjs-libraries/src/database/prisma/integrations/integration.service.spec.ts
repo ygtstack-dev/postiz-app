@@ -423,6 +423,33 @@ describe('IntegrationService.channelVideos', () => {
     );
     expect(redis.set).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      'the token twice',
+      new RefreshToken('youtube', '{}', '{}'),
+      { code: 'channel_unavailable' },
+    ],
+    [
+      'the request',
+      new BadBody(
+        'youtube',
+        '{"error":{"message":"The quota is used up"}}',
+        '{}'
+      ),
+      { code: 'videos_refused', message: 'The quota is used up' },
+    ],
+  ])('answers 400 when the platform refuses %s', async (_name, err, answer) => {
+    const provider = { channelVideos: jest.fn().mockRejectedValue(err) };
+    const { service } = setup(channel(), provider);
+
+    const refused = await refusal(
+      service.channelVideos('org-1', 'channel-1', 30)
+    );
+
+    expect(refused?.status).toBe(400);
+    expect(refused?.response).toMatchObject(answer);
+  });
 });
 
 describe('IntegrationService.channelProblem', () => {

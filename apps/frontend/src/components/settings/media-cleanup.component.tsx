@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import i18next from 'i18next';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Slider } from '@gitroom/react/form/slider';
+import { Input } from '@gitroom/react/form/input';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
@@ -36,7 +37,11 @@ export const useMediaCleanup = () => {
   const fetch = useFetch();
 
   const load = useCallback(async () => {
-    return (await fetch('/media/cleanup')).json();
+    const res = await fetch('/media/cleanup');
+    if (!res.ok) {
+      throw new Error(String(res.status));
+    }
+    return res.json();
   }, []);
 
   return useSWR<MediaCleanup>('media-cleanup', load, {
@@ -48,7 +53,11 @@ export const useMediaCleanupPreview = (days: number) => {
   const fetch = useFetch();
 
   const load = useCallback(async () => {
-    return (await fetch(`/media/cleanup/preview?days=${days}`)).json();
+    const res = await fetch(`/media/cleanup/preview?days=${days}`);
+    if (!res.ok) {
+      throw new Error(String(res.status));
+    }
+    return res.json();
   }, [days]);
 
   return useSWR<MediaCleanupPreview>(
@@ -79,7 +88,7 @@ const MediaCleanupComponent = () => {
   const t = useT();
   const fetch = useFetch();
   const toaster = useToaster();
-  const { data, isLoading, mutate } = useMediaCleanup();
+  const { data, error, mutate } = useMediaCleanup();
   const [days, setDays] = useState('3');
 
   // the answers of the server in order, the next save starts from the last one
@@ -103,8 +112,11 @@ const MediaCleanupComponent = () => {
     );
     return () => clearTimeout(timer);
   }, [days, data]);
-  const { data: preview, mutate: mutatePreview } =
-    useMediaCleanupPreview(previewDays);
+  const {
+    data: preview,
+    error: previewError,
+    mutate: mutatePreview,
+  } = useMediaCleanupPreview(previewDays);
 
   const save = useCallback(
     (change: { enabled?: boolean; days?: number; unattached?: boolean }) => {
@@ -162,10 +174,19 @@ const MediaCleanupComponent = () => {
     save({ days: value });
   }, [days, data, save, toaster, t]);
 
-  if (isLoading || !data) {
+  if (!data) {
     return (
       <div className="my-[16px] mt-[16px] bg-sixth border-fifth border rounded-[4px] p-[24px]">
-        <div className="animate-pulse">{t('loading', 'Loading...')}</div>
+        {error ? (
+          <div>
+            {t(
+              'media_cleanup_error',
+              'The media cleanup could not be loaded. Try again in a few minutes.'
+            )}
+          </div>
+        ) : (
+          <div className="animate-pulse">{t('loading', 'Loading...')}</div>
+        )}
       </div>
     );
   }
@@ -207,36 +228,42 @@ const MediaCleanupComponent = () => {
             {preview
               ? t(
                   'media_cleanup_preview',
-                  'If it ran now: {{files}} files, {{size}}',
+                  'If it ran now: {{files}} file(s), {{size}}',
                   {
                     files: formatCount(preview.count),
                     size: formatFileSize(preview.bytes),
                   }
                 )
+              : previewError
+              ? t(
+                  'media_cleanup_error',
+                  'The media cleanup could not be loaded. Try again in a few minutes.'
+                )
               : t('loading', 'Loading...')}
           </div>
         </div>
-        <div className="w-[120px] bg-newBgColorInner h-[42px] border-newTableBorder border rounded-[8px] flex items-center">
-          <input
-            type="number"
-            min={1}
-            max={365}
-            step={1}
-            aria-label={t(
-              'media_cleanup_days',
-              'Days after a file is no longer needed'
-            )}
-            className="h-full w-full bg-transparent outline-none px-[16px] text-[14px] text-textColor"
-            value={days}
-            onChange={(event) => setDays(event.target.value)}
-            onBlur={saveDays}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                saveDays();
-              }
-            }}
-          />
-        </div>
+        <Input
+          label=""
+          name="days"
+          type="number"
+          disableForm={true}
+          removeError={true}
+          className="w-[120px] [&>input]:min-w-0"
+          min={1}
+          max={365}
+          aria-label={t(
+            'media_cleanup_days',
+            'Days after a file is no longer needed'
+          )}
+          value={days}
+          onChange={(event) => setDays(event.target.value)}
+          onBlur={saveDays}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              saveDays();
+            }
+          }}
+        />
       </div>
       <div className="flex items-center justify-between gap-[24px]">
         <div className="flex flex-col flex-1">
@@ -268,7 +295,7 @@ const MediaCleanupComponent = () => {
           <div>
             {t(
               'media_cleanup_group_published',
-              'Published posts: {{files}} files, {{size}}',
+              'Published posts: {{files}} file(s), {{size}}',
               {
                 files: formatCount(preview.groups.published.count),
                 size: formatFileSize(preview.groups.published.bytes),
@@ -278,7 +305,7 @@ const MediaCleanupComponent = () => {
           <div>
             {t(
               'media_cleanup_group_deleted',
-              'Deleted posts: {{files}} files, {{size}}',
+              'Deleted posts: {{files}} file(s), {{size}}',
               {
                 files: formatCount(preview.groups.deleted.count),
                 size: formatFileSize(preview.groups.deleted.bytes),
@@ -288,7 +315,7 @@ const MediaCleanupComponent = () => {
           <div>
             {t(
               'media_cleanup_group_detached',
-              'Taken out of a post: {{files}} files, {{size}}',
+              'Taken out of a post: {{files}} file(s), {{size}}',
               {
                 files: formatCount(preview.groups.detached.count),
                 size: formatFileSize(preview.groups.detached.bytes),
@@ -299,7 +326,7 @@ const MediaCleanupComponent = () => {
             <div>
               {t(
                 'media_cleanup_group_removed',
-                'Deleted from the media library: {{files}} files, {{size}}',
+                'Deleted from the media library: {{files}} file(s), {{size}}',
                 {
                   files: formatCount(preview.groups.removed.count),
                   size: formatFileSize(preview.groups.removed.bytes),
@@ -311,7 +338,7 @@ const MediaCleanupComponent = () => {
             {data.unattached
               ? t(
                   'media_cleanup_group_unattached',
-                  'Never used in a post: {{files}} files, {{size}}',
+                  'Never used in a post: {{files}} file(s), {{size}}',
                   {
                     files: formatCount(preview.groups.unattached.count),
                     size: formatFileSize(preview.groups.unattached.bytes),
@@ -319,7 +346,7 @@ const MediaCleanupComponent = () => {
                 )
               : t(
                   'media_cleanup_group_unattached_off',
-                  'Never used in a post, kept while the option above is off: {{files}} files, {{size}}',
+                  'Never used in a post, kept while the option above is off: {{files}} file(s), {{size}}',
                   {
                     files: formatCount(preview.groups.unattached.count),
                     size: formatFileSize(preview.groups.unattached.bytes),
@@ -333,8 +360,9 @@ const MediaCleanupComponent = () => {
           {data.lastRunAt
             ? t(
                 'media_cleanup_last_run',
-                'Last run {{date}}: {{files}} files deleted, {{size}} freed',
+                'Last run {{date}}: {{files}} file(s) deleted, {{size}} freed',
                 {
+                  interpolation: { escapeValue: false },
                   date: formatDate(data.lastRunAt),
                   files: formatCount(data.lastDeleted),
                   size: formatFileSize(data.lastFreedBytes),

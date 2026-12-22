@@ -2,6 +2,7 @@ import { FC, useCallback } from 'react';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
 import i18next from 'i18next';
+import { sortBy } from 'lodash';
 import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
@@ -24,6 +25,8 @@ export interface AnalyticsMetric {
   total?: string;
   previous?: { total: string; from: string; to: string };
   curve?: Array<{ position: number; value: number }>;
+  // the length of the video of the curve
+  curveSeconds?: number;
 }
 
 // A number of a post as it was at one age
@@ -33,7 +36,38 @@ export interface KeptMetric {
   value: number;
   average?: boolean;
   ratio?: boolean;
+  curve?: Array<{ position: number; value: number }>;
+  seconds?: number;
 }
+
+// The numbers looked at first, the rest follow as the platform sends them
+const FIRST_METRICS = [
+  'views',
+  'plays',
+  'thumbnail_click_rate',
+  'average_view_percentage',
+  'retention_30s',
+  'likes',
+  'reactions',
+  'comments',
+  'shares',
+];
+
+export const keptName = (metric: KeptMetric) => metric.key || metric.label;
+
+// The columns of a table of kept numbers, a curve is no number
+export const keptColumns = (
+  metrics: KeptMetric[],
+  columns: number,
+  first = FIRST_METRICS
+) =>
+  sortBy(
+    metrics.filter((metric) => !metric.curve),
+    (metric) => first.indexOf(keptName(metric)) + 1 || first.length + 1
+  ).slice(0, columns);
+
+// metricHours of the server, its file needs reflect-metadata to load
+const AGES = [6, 24, 72, 168, 672];
 
 // 24 hours, 3 days
 export const useAgeLabel = () => {
@@ -44,6 +78,35 @@ export const useAgeLabel = () => {
         ? t('analytics_age_hours', '{{value}} hours', { value: hours })
         : t('analytics_age_days', '{{value}} days', { value: hours / 24 }),
     [t]
+  );
+};
+
+// The age the posts are compared at
+export const AgePicker: FC<{
+  hours: number;
+  onChange: (hours: number) => void;
+}> = ({ hours, onChange }) => {
+  const age = useAgeLabel();
+
+  return (
+    <div className="flex flex-wrap gap-[4px]">
+      {AGES.map((option) => (
+        <button
+          type="button"
+          key={option}
+          aria-pressed={option === hours}
+          onClick={() => onChange(option)}
+          className={clsx(
+            'px-[10px] py-[4px] rounded-[6px] text-[13px] hover:bg-boxHover',
+            option === hours
+              ? 'bg-boxHover text-newTextColor font-[600]'
+              : 'text-textItemBlur'
+          )}
+        >
+          {age(option)}
+        </button>
+      ))}
+    </div>
   );
 };
 
@@ -67,7 +130,8 @@ export const useAnalyticsLabel = () => {
 };
 
 // A metric drawn along a video (audience retention) has no total to show
-export const isCurve = (metric: AnalyticsMetric) => !!metric.curve?.length;
+export const isCurve = (metric: Pick<AnalyticsMetric, 'curve'>) =>
+  !!metric.curve?.length;
 
 // A metric with a point per day can drive the chart, a period total can't
 export const isSeries = (metric: AnalyticsMetric) =>
@@ -104,6 +168,20 @@ export const formatShare = (value: number, digits = 0) =>
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   }).format(value || 0);
+
+// A place in a video: 1:05, or a percentage when its length is not known
+export const formatPosition = (position: number, seconds?: number) => {
+  if (!seconds) {
+    return formatShare(position);
+  }
+  const at = Math.round(position * seconds);
+  return at >= 3600
+    ? `${Math.floor(at / 3600)}:${String(Math.floor(at / 60) % 60).padStart(
+        2,
+        '0'
+      )}:${String(at % 60).padStart(2, '0')}`
+    : `${Math.floor(at / 60)}:${String(at % 60).padStart(2, '0')}`;
+};
 
 // 284K in tiles and lists, the exact value in titles and tooltips
 export const formatMetric = (
@@ -168,8 +246,8 @@ const TileContext: FC<{ metric: AnalyticsMetric; value: number }> = ({
           className={clsx(
             'inline-flex items-center gap-[2px] px-[6px] rounded-[6px] font-[600] whitespace-nowrap shrink-0',
             change >= 0
-              ? 'text-[#067647] dark:text-[#32d583] bg-[#32d583]/10'
-              : 'text-[#b42318] dark:text-[#f97066] bg-[#f97066]/10'
+              ? 'text-newIncrease bg-[#32d583]/10'
+              : 'text-newDecrease bg-[#f97066]/10'
           )}
         >
           {change >= 0 ? '▲' : '▼'}{' '}

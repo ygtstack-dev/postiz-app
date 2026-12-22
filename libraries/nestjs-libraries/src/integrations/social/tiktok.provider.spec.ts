@@ -127,9 +127,9 @@ describe('TiktokProvider.channelVideos', () => {
       )
     );
 
-    expect(
-      await provider.channelVideos('open-id', 'token', 30)
-    ).toHaveLength(200);
+    expect(await provider.channelVideos('open-id', 'token', 30)).toHaveLength(
+      200
+    );
     expect(calls).toHaveLength(10);
   });
 
@@ -304,8 +304,8 @@ describe('TiktokProvider.checkChannel', () => {
         )
     ) as any;
 
-    await expect(
-      check(new Date(Date.now() + 60_000))
-    ).rejects.toMatchObject({ type: 'refresh_token' });
+    await expect(check(new Date(Date.now() + 60_000))).rejects.toMatchObject({
+      type: 'refresh_token',
+    });
   });
 });

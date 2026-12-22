@@ -46,6 +46,11 @@ export class PostMetricsRepository {
         integrationId: true,
         publishDate: true,
         publishedAt: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+          },
+        },
       },
     });
   }
@@ -72,6 +77,7 @@ export class PostMetricsRepository {
     postId: string;
     hours: number;
     metrics: string;
+    completedAt: Date | null;
   }) {
     return this._postMetrics.model.postMetrics.upsert({
       where: {
@@ -84,7 +90,70 @@ export class PostMetricsRepository {
       update: {
         integrationId: row.integrationId,
         metrics: row.metrics,
+        completedAt: row.completedAt,
         createdAt: new Date(),
+      },
+      select: {
+        id: true,
+      },
+    });
+  }
+
+  // The ages that wait for the numbers their platform is late with
+  getIncomplete(take: number, cursor?: string) {
+    return this._postMetrics.model.postMetrics.findMany({
+      where: {
+        completedAt: null,
+        // the last row of the page before may be complete by now
+        ...(cursor ? { id: { gt: cursor } } : {}),
+      },
+      orderBy: {
+        id: 'asc',
+      },
+      take,
+      select: {
+        id: true,
+        organizationId: true,
+        postId: true,
+        hours: true,
+        metrics: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  getPublications(ids: string[]) {
+    return this._post.model.post.findMany({
+      where: {
+        id: {
+          in: ids,
+        },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        publishedAt: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+            disabled: true,
+            refreshNeeded: true,
+            inBetweenSteps: true,
+          },
+        },
+      },
+    });
+  }
+
+  complete(id: string, metrics: string, completedAt: Date | null) {
+    return this._postMetrics.model.postMetrics.update({
+      where: {
+        id,
+      },
+      data: {
+        metrics,
+        completedAt,
       },
       select: {
         id: true,
@@ -105,6 +174,7 @@ export class PostMetricsRepository {
         hours: true,
         metrics: true,
         createdAt: true,
+        completedAt: true,
       },
     });
   }
@@ -130,6 +200,100 @@ export class PostMetricsRepository {
         postId: true,
         metrics: true,
         createdAt: true,
+        completedAt: true,
+      },
+    });
+  }
+
+  // The same of every channel of the organization
+  getLatestRows(orgId: string, hours: number, take: number) {
+    return this._postMetrics.model.postMetrics.findMany({
+      where: {
+        organizationId: orgId,
+        hours,
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      take,
+      select: {
+        postId: true,
+        metrics: true,
+        createdAt: true,
+        completedAt: true,
+      },
+    });
+  }
+
+  // The organizations with a post that reached an age in a period
+  async getOrganizations(
+    hours: number,
+    since: Date,
+    until: Date,
+    take: number,
+    cursor?: string
+  ) {
+    return (
+      await this._postMetrics.model.postMetrics.findMany({
+        where: {
+          hours,
+          createdAt: {
+            gte: since,
+            lt: until,
+          },
+          ...(cursor ? { organizationId: { gt: cursor } } : {}),
+        },
+        distinct: ['organizationId'],
+        orderBy: {
+          organizationId: 'asc',
+        },
+        take,
+        select: {
+          organizationId: true,
+        },
+      })
+    ).map((row) => row.organizationId);
+  }
+
+  getEpisodePosts(orgId: string, ids: string[]) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        id: {
+          in: ids,
+        },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        batchId: true,
+        content: true,
+        publishDate: true,
+        publishedAt: true,
+        releaseURL: true,
+        integration: {
+          select: {
+            id: true,
+            name: true,
+            picture: true,
+            providerIdentifier: true,
+          },
+        },
+      },
+    });
+  }
+
+  getPostSettings(orgId: string, ids: string[]) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        id: {
+          in: ids,
+        },
+      },
+      select: {
+        id: true,
+        settings: true,
       },
     });
   }

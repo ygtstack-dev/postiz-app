@@ -62,6 +62,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import {
   BadBody,
   RefreshToken,
+  refusalMessage,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
@@ -438,13 +439,10 @@ export class PostsService {
       }
 
       if (err instanceof BadBody) {
-        let message = err.message;
-        try {
-          message =
-            JSON.parse(String((err.details?.[0] as any)?.json))?.error
-              ?.message || message;
-        } catch (e) {}
-        throw new HttpException({ code: 'captions_refused', message }, 400);
+        throw new HttpException(
+          { code: 'captions_refused', message: refusalMessage(err) },
+          400
+        );
       }
 
       throw err;
@@ -476,45 +474,20 @@ export class PostsService {
       return [];
     }
 
-    const getIntegration = post.integration!;
-
-    // A deleted channel is neither refreshed nor called
-    if (getIntegration.deletedAt) {
+    const getIntegration = await this.analyticsChannel(
+      orgId,
+      post.integration!,
+      forceRefresh,
+      quiet
+    );
+    if (!getIntegration) {
       return [];
-    }
-
-    if (
-      (dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) &&
-        !integrationProvider.noRefreshBeforeCall) ||
-      forceRefresh
-    ) {
-      const data = await this._refreshIntegrationService.refresh(
-        getIntegration,
-        '',
-        quiet
-      );
-      if (!data) {
-        return [];
-      }
-
-      const { accessToken } = data;
-
-      if (accessToken) {
-        getIntegration.token = accessToken;
-
-        if (integrationProvider.refreshWait) {
-          await timer(10000);
-        }
-      } else {
-        await this._integrationService.disconnectChannel(orgId, getIntegration);
-        return [];
-      }
     }
 
     const getIntegrationData = await ioRedis.get(
       `integration:${orgId}:${post.id}:${date}`
     );
-    if (getIntegrationData) {
+    if (getIntegrationData && !quiet) {
       return JSON.parse(getIntegrationData);
     }
 
@@ -548,6 +521,105 @@ export class PostsService {
     }
 
     return [];
+  }
+
+  // What a platform only has days later about a post, for the time from its
+  // publication to an age. undefined when it could not be asked.
+  async delayedPostAnalytics(
+    orgId: string,
+    postId: string,
+    hours: number,
+    forceRefresh = false
+  ): Promise<{ metrics: AnalyticsData[]; missing: boolean } | undefined> {
+    const post = await this._postRepository.getPostById(postId, orgId);
+    if (!post?.releaseId || post.releaseId === 'missing') {
+      return undefined;
+    }
+
+    const integrationProvider = this._integrationManager.getSocialIntegration(
+      post.integration.providerIdentifier
+    );
+    if (!integrationProvider.delayedPostAnalytics) {
+      return undefined;
+    }
+
+    const channel = await this.analyticsChannel(
+      orgId,
+      post.integration!,
+      forceRefresh,
+      true
+    );
+    if (!channel) {
+      return undefined;
+    }
+
+    const from = post.publishedAt || post.publishDate;
+    try {
+      const { metrics, missing } =
+        await integrationProvider.delayedPostAnalytics(
+          channel.token,
+          post.releaseId,
+          from,
+          dayjs(from).add(hours, 'hour').toDate(),
+          channel
+        );
+      return {
+        metrics: this._integrationService.withPeriodTotals(metrics),
+        missing,
+      };
+    } catch (err) {
+      if (err instanceof RefreshToken && !forceRefresh) {
+        return this.delayedPostAnalytics(orgId, postId, hours, true);
+      }
+      throw err;
+    }
+  }
+
+  // The channel with a token its analytics can be asked with, undefined when
+  // it has none
+  private async analyticsChannel(
+    orgId: string,
+    getIntegration: Integration,
+    forceRefresh: boolean,
+    quiet: boolean
+  ): Promise<Integration | undefined> {
+    // A deleted channel is neither refreshed nor called
+    if (getIntegration.deletedAt) {
+      return undefined;
+    }
+
+    const integrationProvider = this._integrationManager.getSocialIntegration(
+      getIntegration.providerIdentifier
+    );
+    if (
+      (dayjs(getIntegration?.tokenExpiration).isBefore(dayjs()) &&
+        !integrationProvider.noRefreshBeforeCall) ||
+      forceRefresh
+    ) {
+      const data = await this._refreshIntegrationService.refresh(
+        getIntegration,
+        '',
+        quiet
+      );
+      if (!data) {
+        return undefined;
+      }
+
+      const { accessToken } = data;
+
+      if (accessToken) {
+        getIntegration.token = accessToken;
+
+        if (integrationProvider.refreshWait) {
+          await timer(10000);
+        }
+      } else {
+        await this._integrationService.disconnectChannel(orgId, getIntegration);
+        return undefined;
+      }
+    }
+
+    return getIntegration;
   }
 
   // The channel's latest published posts of the period with each one's
@@ -1525,13 +1597,14 @@ export class PostsService {
     ];
   }
 
-  // The names of the files that are gone, only of a storage that can tell
+  // The names of the files that are gone, not of the ones it could not look at
   private async missingFiles(paths: string[]) {
     const files = paths.filter((path) => this.storage.isStoredUrl(path));
 
     const missing: string[] = [];
-    for (const path of this.storage.fileSize ? files : []) {
-      if ((await this.storage.fileSize!(path)) === undefined) {
+    for (const path of files) {
+      const size = await this.storage.fileSize(path).catch(() => 0);
+      if (size === undefined) {
         missing.push(path.split('/').pop()!);
       }
     }
@@ -1573,6 +1646,20 @@ export class PostsService {
         400,
         'idempotency_key_invalid',
         'The Idempotency-Key must have 1 to 255 characters without spaces'
+      );
+    }
+
+    // what replaces a post stays in the batch of that post, where a lost answer
+    // could not be found again
+    if (
+      request.posts?.some(
+        (post) => post?.group || post?.value?.some?.((item: any) => item?.id)
+      )
+    ) {
+      throw refuse(
+        400,
+        'idempotency_new_posts_only',
+        'An Idempotency-Key only protects new posts, send the request without the group and the ids of its posts or without the key'
       );
     }
 
@@ -2228,13 +2315,21 @@ export class PostsService {
     const waited = await this.publishRun(id);
     const { publishDate } = await this.changeDate(orgId, id, date, 'update');
     const waits = await this.publishRun(id);
-    // the old run would still publish at the old date
+    // the old run would still publish at the old date: with that date back on
+    // the post, a request sent again is refused once it did
     if (post.state === 'QUEUE' && (!waits || waits === waited)) {
+      await this._postRepository.changeDate(
+        orgId,
+        id,
+        dayjs(post.publishDate).toISOString(),
+        false,
+        'update'
+      );
       throw new HttpException(
         {
           code: 'post_not_scheduled',
           message:
-            'The date is saved, but the publish could not be scheduled for it. Send the request again',
+            'The publish could not be moved, the post keeps its date. Send the request again',
         },
         503
       );

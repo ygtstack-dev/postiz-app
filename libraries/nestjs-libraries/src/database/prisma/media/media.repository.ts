@@ -245,15 +245,25 @@ export class MediaRepository {
     });
   }
 
-  recordCleanup(org: string, deleted: number, bytes: number) {
+  // a run that broke off is not the last one, the next hour goes on with it
+  recordCleanup(
+    org: string,
+    deleted: number,
+    bytes: number,
+    finished: boolean
+  ) {
     return this._mediaCleanup.model.mediaCleanup.update({
       where: {
         organizationId: org,
       },
       data: {
-        lastRunAt: new Date(),
-        lastDeleted: deleted,
-        lastFreedBytes: BigInt(bytes),
+        ...(finished
+          ? {
+              lastRunAt: new Date(),
+              lastDeleted: deleted,
+              lastFreedBytes: BigInt(bytes),
+            }
+          : {}),
         totalFreedBytes: { increment: BigInt(bytes) },
       },
       select: {

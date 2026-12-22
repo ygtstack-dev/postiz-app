@@ -52,13 +52,15 @@ jobs:
       - name: Run ${{ matrix.name }}
         run: ${{ matrix.command }}
 
+  # built while the tests run and pushed without a tag: only publish names it
   image:
-    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,6 +78,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push the amd64 image
+        id: build
         env:
           REPOSITORY: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
@@ -85,10 +88,37 @@ jobs:
           docker buildx build --platform linux/amd64 \
             -f Dockerfile.dev \
             --build-arg "NEXT_PUBLIC_VERSION=$tag" \
+            --build-arg "SYSTEM_WEEK=$(date -u +%G-%V)" \
             --pull \
             --provenance=false --sbom=false \
             --metadata-file meta.json \
-            -t "$image:$tag" \
-            --push .
-          digest="$(jq -r '."containerimage.digest"' meta.json)"
-          echo "image=$image:$tag@$digest" >> "$GITHUB_STEP_SUMMARY"
+            --cache-from "type=registry,ref=$image:ygt-cache" \
+            --cache-to "type=registry,ref=$image:ygt-cache" \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" .
+          echo "digest=$(jq -r '."containerimage.digest"' meta.json)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [test, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Login to ghcr
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag the tested image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}"
+          tag="ygt-${COMMIT::12}"
+          docker buildx imagetools create --prefer-index=false \
+            -t "$image:$tag" "$image@$DIGEST"
+          echo "image=$image:$tag@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

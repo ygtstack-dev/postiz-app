@@ -180,7 +180,11 @@ export class LocalStorage implements IUploadProvider {
   async fileSize(filePath: string): Promise<number | undefined> {
     try {
       return (await stat(this.localPath(filePath))).size;
-    } catch (err) {
+    } catch (err: any) {
+      // a disk that can't be read says nothing about the file
+      if (err?.code && err.code !== 'ENOENT') {
+        throw err;
+      }
       return undefined;
     }
   }

@@ -8,7 +8,7 @@ import {
   AnalyticsMetric,
   formatDay,
   formatMetric,
-  formatShare,
+  formatPosition,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 
@@ -199,11 +199,12 @@ export const AnalyticsChart: FC<{
 };
 
 // A metric along a video (audience retention): its values from the start of
-// the video to its end
+// the video to its end, next to those of another curve when one is given
 export const CurveChart: FC<{
   metric: AnalyticsMetric;
+  compare?: { label: string; curve: AnalyticsMetric['curve'] };
   className?: string;
-}> = ({ metric, className }) => {
+}> = ({ metric, compare, className }) => {
   const t = useT();
   const label = useAnalyticsLabel();
   const [mode] = useCookie('mode', 'dark');
@@ -232,7 +233,9 @@ export const CurveChart: FC<{
     const chart = new DrawChart(ref.current, {
       type: 'line',
       data: {
-        labels: points.map((point) => formatShare(point.position)),
+        labels: points.map((point) =>
+          formatPosition(point.position, metric.curveSeconds)
+        ),
         datasets: [
           {
             label: label(metric.label, metric.key),
@@ -248,6 +251,25 @@ export const CurveChart: FC<{
             pointHoverBorderColor: dark ? '#1e1d1d' : '#ffffff',
             pointHoverBorderWidth: 2,
           },
+          ...(compare
+            ? [
+                {
+                  label: compare.label,
+                  data: points.map(
+                    (point) =>
+                      compare.curve?.find((p) => p.position === point.position)
+                        ?.value ?? null
+                  ),
+                  borderColor: text,
+                  borderWidth: 2,
+                  borderDash: [6, 4],
+                  tension: 0.3,
+                  pointRadius: 0,
+                  pointHoverRadius: 4,
+                  pointHoverBackgroundColor: text,
+                },
+              ]
+            : []),
         ],
       },
       options: {
@@ -290,7 +312,7 @@ export const CurveChart: FC<{
             displayColors: false,
             callbacks: {
               title(items) {
-                return t('analytics_curve_position', '{{value}} of the video', {
+                return t('analytics_curve_position', 'At {{value}}', {
                   value: items[0]?.label,
                 });
               },
@@ -308,7 +330,7 @@ export const CurveChart: FC<{
     });
 
     return () => chart.destroy();
-  }, [points, metric, mode, label, t]);
+  }, [points, metric, compare, mode, label, t]);
 
   const end = points[points.length - 1];
 
@@ -329,6 +351,18 @@ export const CurveChart: FC<{
       <div className={className || 'h-[220px]'}>
         <canvas ref={ref} />
       </div>
+      {compare && (
+        <div className="flex flex-wrap gap-x-[16px] gap-y-[4px] text-[12px] text-textItemBlur">
+          <div className="flex items-center gap-[6px]">
+            <span className="w-[16px] border-t-[2px] border-[#612bd3]" />
+            {label(metric.label, metric.key)}
+          </div>
+          <div className="flex items-center gap-[6px]">
+            <span className="w-[16px] border-t-[2px] border-dashed border-textItemBlur" />
+            {compare.label}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

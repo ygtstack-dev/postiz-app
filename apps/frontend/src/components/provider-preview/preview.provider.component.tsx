@@ -4,7 +4,10 @@ import { FC, MutableRefObject, useEffect, useMemo } from 'react';
 import { FormProvider, useForm, useWatch } from 'react-hook-form';
 import { classValidatorResolver } from '@hookform/resolvers/class-validator';
 import { Providers } from '@gitroom/frontend/components/new-launch/providers/show.all.providers';
-import { getProviderSettingsMeta } from '@gitroom/frontend/components/new-launch/providers/high.order.provider';
+import {
+  getProviderSettingsMeta,
+  withDefaultSettings,
+} from '@gitroom/frontend/components/new-launch/providers/high.order.provider';
 import {
   IntegrationContext,
   type IntegrationContextType,
@@ -131,11 +134,18 @@ export const ProviderPreviewComponent: FC<ProviderPreviewProps> = ({
   // SettingsComponent relies on (e.g. tiktok privacy = PUBLIC).
   const hasSeededValue =
     !!value && typeof value === 'object' && Object.keys(value).length > 0;
+  const seededValue = useMemo(
+    () =>
+      hasSeededValue
+        ? withDefaultSettings(value, meta?.defaultSettings)
+        : undefined,
+    [hasSeededValue, value, meta]
+  );
 
   const form = useForm({
     resolver: meta?.dto ? classValidatorResolver(meta.dto) : undefined,
-    defaultValues: hasSeededValue ? value : undefined,
-    values: hasSeededValue ? value : undefined,
+    defaultValues: seededValue,
+    values: seededValue,
     mode: 'all',
     criteriaMode: 'all',
     reValidateMode: 'onChange',

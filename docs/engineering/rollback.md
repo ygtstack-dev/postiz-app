@@ -1,6 +1,6 @@
 # Going back to an older image
 
-The image is replaced as a whole: `ghcr.io/ygtstack-dev/postiz-app:ygt-<commit>`. The digest of every image is in the summary of its "ygt image" run.
+The image is replaced as a whole: `ghcr.io/ygtstack-dev/postiz-app:ygt-<commit>`. The digest of every image is in the summary of its "ygt image" run. An image without a tag did not pass its tests, `ygt-cache` only speeds up the next build: deploy neither.
 
 ## What happens at the start
 

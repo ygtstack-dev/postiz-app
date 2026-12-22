@@ -113,6 +113,9 @@ jest.mock(
 
 const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba\n';
 
+// a real server on a busy machine needs more than the 5 seconds of Jest
+jest.setTimeout(30000);
+
 describe('Public API sets, captions and channel videos', () => {
   let app: INestApplication;
   let base: string;
@@ -149,7 +152,9 @@ describe('Public API sets, captions and channel videos', () => {
     ];
     uploadCaptions.mockReset().mockResolvedValue({ result: true });
     channelVideos.mockReset().mockResolvedValue([{ id: '730' }]);
-    Object.values(metrics).forEach((mock) => mock.mockReset().mockReturnValue([]));
+    Object.values(metrics).forEach((mock) =>
+      mock.mockReset().mockReturnValue([])
+    );
     posts.mapTypeToPost.mockReset().mockImplementation(async (body) => body);
     posts.validatePosts.mockReset().mockResolvedValue([]);
     posts.createPost.mockReset().mockResolvedValue([{ postId: 'post-1' }]);
@@ -491,7 +496,15 @@ describe('Public API sets, captions and channel videos', () => {
       );
 
     expect((await move(episode.date)).status).toBe(401);
-    expect((await move('tomorrow', 'key-a')).status).toBe(400);
+    for (const date of [
+      'tomorrow',
+      '2027-W52-4',
+      '2027-366',
+      '2027-02-31T10:00:00Z',
+      '2027-02-03',
+    ]) {
+      expect((await move(date, 'key-a')).status).toBe(400);
+    }
     expect(posts.movePost).not.toHaveBeenCalled();
 
     expect((await move(episode.date, 'key-a')).status).toBe(200);

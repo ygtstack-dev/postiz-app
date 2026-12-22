@@ -9,12 +9,13 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration } from '@prisma/client';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
-import { google } from 'googleapis';
+import { google, youtube_v3, youtubeAnalytics_v2 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import {
   BadBody,
   MAX_CHANNEL_VIDEOS,
+  NO_RETRY,
   NotEnoughScopes,
   PublishedWithError,
   RefreshToken,
@@ -23,17 +24,52 @@ import {
   rangeReadFailure,
   stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import { sumBy } from 'lodash';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
+import { timer } from '@gitroom/helpers/utils/timer';
 import duration from 'dayjs/plugin/duration';
+import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import { createReadStream, statSync } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 
 dayjs.extend(duration);
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
+// the days of the YouTube reports are the ones of California
+const YOUTUBE_TIMEZONE = 'America/Los_Angeles';
+const REPORTING_URL = 'https://youtubereporting.googleapis.com/v1';
+const REACH_COLUMNS = [
+  'video_id',
+  'video_thumbnail_impressions',
+  'video_thumbnail_impressions_ctr',
+];
+const REACH_PERCENT = 'youtube-reach-percent';
+const REACH_REPORT = 'channel_reach_basic_a1';
+const RETENTION_METRICS = 'audienceWatchRatio,relativeRetentionPerformance';
+const WATCH_METRICS = [
+  ['engagedViews', 'engaged_views', 'Engaged Views'],
+  ['shares', 'shares', 'Shares'],
+  [
+    'averageViewDuration',
+    'average_watch_time_seconds',
+    'Average Seconds Watched',
+  ],
+  [
+    'averageViewPercentage',
+    'average_view_percentage',
+    'Average Percentage Viewed',
+  ],
+  ['estimatedMinutesWatched', 'watch_time_minutes', 'Minutes Watched'],
+  ['subscribersGained', 'subscribers_gained', 'Subscribers Gained'],
+];
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -76,6 +112,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   isBetweenSteps = true;
   // The Analytics API has no lookback limit, so the previous period loads too
   analyticsPreviousPeriod = true;
+  // The last whole day of a period, and the up to 72 hours YouTube is behind
+  delayedAnalyticsHours = 96;
   dto = YoutubeSettingsDto;
   scopes = [
     'https://www.googleapis.com/auth/userinfo.profile',
@@ -758,6 +796,29 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     }
   }
 
+  // YouTube can keep what it was sent and still answer with an error, so
+  // `write` has no retry of its own: it is looked for before every try
+  private async writeOnce(
+    written: () => Promise<boolean>,
+    write: () => Promise<unknown>
+  ) {
+    for (const last of [false, true]) {
+      if (await written()) {
+        return;
+      }
+
+      try {
+        await write();
+        return;
+      } catch (err) {
+        await timer(5000);
+        if (last && !(await written())) {
+          throw err;
+        }
+      }
+    }
+  }
+
   // The video is live at this point, so a playlist that is gone or refused
   // never fails the post. Looking the video up first keeps a retried
   // finalizePost from adding it twice. Returns what YouTube refused.
@@ -773,20 +834,19 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     try {
       await this.withNewToken(accessToken, integration, async (token) => {
-        const { items } = await (
-          await this.fetch(
-            `https://www.googleapis.com/youtube/v3/playlistItems?part=id&playlistId=${encodeURIComponent(
-              pendingData.playlistId
-            )}&videoId=${videoId}`,
-            {
-              headers: { Authorization: `Bearer ${token}` },
-            }
-          )
-        ).json();
-
-        if (items?.length) {
-          return;
-        }
+        const added = async () => {
+          const { items } = await (
+            await this.fetch(
+              `https://www.googleapis.com/youtube/v3/playlistItems?part=id&playlistId=${encodeURIComponent(
+                pendingData.playlistId!
+              )}&videoId=${videoId}`,
+              {
+                headers: { Authorization: `Bearer ${token}` },
+              }
+            )
+          ).json();
+          return !!items?.length;
+        };
 
         const insert = (position?: number) =>
           this.fetch(
@@ -804,22 +864,26 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
                   resourceId: { kind: 'youtube#video', videoId },
                 },
               }),
-            }
+            },
+            this.identifier,
+            NO_RETRY
           );
 
-        try {
-          await insert(pendingData.playlistPosition);
-        } catch (err) {
-          // the playlist is sorted by date or views and takes no position
-          if (
-            !String((err as any)?.details?.[0]?.json).includes(
-              'manualSortRequired'
-            )
-          ) {
-            throw err;
+        await this.writeOnce(added, async () => {
+          try {
+            await insert(pendingData.playlistPosition);
+          } catch (err) {
+            // the playlist is sorted by date or views and takes no position
+            if (
+              !String((err as any)?.details?.[0]?.json).includes(
+                'manualSortRequired'
+              )
+            ) {
+              throw err;
+            }
+            await insert();
           }
-          await insert();
-        }
+        });
       });
     } catch (err) {
       console.warn('YouTube did not add the video to the playlist', {
@@ -838,58 +902,68 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     captions: { srt: string; language: string; name?: string },
     integration: Integration
   ): Promise<'uploaded' | 'exists'> {
-    const { items } = await (
-      await this.fetch(
-        `https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId=${encodeURIComponent(
-          videoId
-        )}`,
-        {
-          headers: { Authorization: `Bearer ${accessToken}` },
-        }
-      )
-    ).json();
-
     // an automatic (ASR) track does not count, a manual one is never doubled
-    if (
-      (items || []).some(
+    const exists = async () => {
+      const { items } = await (
+        await this.fetch(
+          `https://www.googleapis.com/youtube/v3/captions?part=snippet&videoId=${encodeURIComponent(
+            videoId
+          )}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        )
+      ).json();
+      return (items || []).some(
         (item: any) =>
           String(item.snippet?.language).toLowerCase() ===
             captions.language.toLowerCase() &&
           String(item.snippet?.trackKind).toLowerCase() !== 'asr'
-      )
-    ) {
+      );
+    };
+    if (await exists()) {
       return 'exists';
     }
 
     const boundary = `postiz-${makeSecureId(24)}`;
-    await this.fetch(
-      'https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': `multipart/related; boundary=${boundary}`,
-        },
-        body: [
-          `--${boundary}`,
-          'Content-Type: application/json; charset=UTF-8',
-          '',
-          JSON.stringify({
-            snippet: {
-              videoId,
-              language: captions.language,
-              name: captions.name || '',
-              isDraft: false,
-            },
-          }),
-          `--${boundary}`,
-          'Content-Type: application/octet-stream',
-          '',
-          captions.srt,
-          `--${boundary}--`,
-        ].join('\r\n'),
+    try {
+      await this.fetch(
+        'https://www.googleapis.com/upload/youtube/v3/captions?uploadType=multipart&part=snippet',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': `multipart/related; boundary=${boundary}`,
+          },
+          body: [
+            `--${boundary}`,
+            'Content-Type: application/json; charset=UTF-8',
+            '',
+            JSON.stringify({
+              snippet: {
+                videoId,
+                language: captions.language,
+                name: captions.name || '',
+                isDraft: false,
+              },
+            }),
+            `--${boundary}`,
+            'Content-Type: application/octet-stream',
+            '',
+            captions.srt,
+            `--${boundary}--`,
+          ].join('\r\n'),
+        }
+      );
+    } catch (err) {
+      // YouTube can keep the first try and answer with an error
+      if (
+        !String((err as any)?.details?.[0]?.json).includes('captionExists') ||
+        !(await exists())
+      ) {
+        throw err;
       }
-    );
+    }
 
     return 'uploaded';
   }
@@ -932,6 +1006,231 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         message: (err as any)?.message,
       });
       return 'the captions';
+    }
+  }
+
+  // The public video the channel published right before this one in the
+  // playlist, whatever the order of the playlist. Another one can come out
+  // while this one waits for its thumbnail.
+  private async previousInPlaylist(
+    accessToken: string,
+    videoId: string,
+    playlistId: string
+  ): Promise<string | undefined> {
+    const { items: videos } = await (
+      await this.fetch(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,status&id=${videoId}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      )
+    ).json();
+    if (!videos?.length) {
+      throw new Error('The video is not listed yet');
+    }
+    const [{ snippet: video, status: videoStatus }] = videos;
+    if (videoStatus?.privacyStatus !== 'public') {
+      return;
+    }
+
+    let previous: { videoId: string; date: string } | undefined;
+    let pageToken = '';
+
+    do {
+      const { items, nextPageToken } = await (
+        await this.fetch(
+          `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails,status&maxResults=50&playlistId=${encodeURIComponent(
+            playlistId
+          )}${pageToken ? `&pageToken=${pageToken}` : ''}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        )
+      ).json();
+
+      for (const { snippet, contentDetails, status } of items || []) {
+        const date = contentDetails?.videoPublishedAt;
+        if (
+          date &&
+          contentDetails.videoId !== videoId &&
+          status?.privacyStatus === 'public' &&
+          snippet?.videoOwnerChannelId === video.channelId &&
+          dayjs(date).isBefore(video.publishedAt) &&
+          (!previous || dayjs(date).isAfter(previous.date))
+        ) {
+          previous = { videoId: contentDetails.videoId, date };
+        }
+      }
+      pageToken = nextPageToken || '';
+    } while (pageToken);
+
+    return previous?.videoId;
+  }
+
+  // The video is live at this point, so the link never fails the post. A
+  // retried finalizePost finds the link in the description. Returns what could
+  // not be added.
+  private async youtubeLinkPrevious(
+    accessToken: string,
+    videoId: string,
+    pendingData: {
+      playlistId?: string;
+      nextVideoLabel?: string;
+      audioLanguage?: string;
+    },
+    integration: Integration
+  ): Promise<string | undefined> {
+    if (!pendingData.nextVideoLabel || !pendingData.playlistId) {
+      return;
+    }
+
+    try {
+      await this.withNewToken(accessToken, integration, async (token) => {
+        const previous = await this.previousInPlaylist(
+          token,
+          videoId,
+          pendingData.playlistId!
+        );
+        if (!previous) {
+          return;
+        }
+
+        const { items } = await (
+          await this.fetch(
+            `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${previous}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          )
+        ).json();
+        const snippet = items?.[0]?.snippet;
+        if (!snippet || String(snippet.description).includes(videoId)) {
+          return;
+        }
+
+        // the link to a video that was removed or came out later is replaced
+        const link = `${pendingData.nextVideoLabel}: https://youtu.be/`;
+        const lines = String(snippet.description || '').split('\n');
+        const old = lines.findIndex((line) => line.startsWith(link));
+        const description =
+          old === -1
+            ? [snippet.description, link + videoId].filter(Boolean).join('\n\n')
+            : lines
+                .map((line, index) => (index === old ? link + videoId : line))
+                .join('\n');
+        if (Buffer.byteLength(description) > 5000) {
+          throw new Error('The description has no room for the link');
+        }
+
+        // an update clears what it leaves out and sets this one to en-US
+        const defaultAudioLanguage =
+          snippet.defaultAudioLanguage || pendingData.audioLanguage;
+        if (!defaultAudioLanguage) {
+          throw new Error('The spoken language of the video is not known');
+        }
+
+        await this.fetch(
+          'https://www.googleapis.com/youtube/v3/videos?part=snippet',
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json; charset=UTF-8',
+            },
+            body: JSON.stringify({
+              id: previous,
+              snippet: {
+                title: snippet.title,
+                description,
+                categoryId: snippet.categoryId,
+                ...(snippet.tags?.length ? { tags: snippet.tags } : {}),
+                ...(snippet.defaultLanguage
+                  ? { defaultLanguage: snippet.defaultLanguage }
+                  : {}),
+                defaultAudioLanguage,
+              },
+            }),
+          }
+        );
+      });
+    } catch (err) {
+      console.warn('YouTube did not add the link to the previous video', {
+        videoId,
+        playlistId: pendingData.playlistId,
+        youtube: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+      return 'the link on the previous video';
+    }
+  }
+
+  private commentText(text?: string) {
+    return (text || '').replace(/\r\n?/g, '\n').trim();
+  }
+
+  // The video is live at this point, so a comment that is refused never fails
+  // the post. A retried finalizePost finds its own comment and writes no second
+  // one. Returns what YouTube refused.
+  private async youtubeAddFirstComment(
+    accessToken: string,
+    videoId: string,
+    pendingData: { firstComment?: string },
+    integration: Integration
+  ): Promise<string | undefined> {
+    if (!pendingData.firstComment) {
+      return;
+    }
+
+    try {
+      await this.withNewToken(accessToken, integration, async (token) => {
+        const written = async () => {
+          const { items } = await (
+            await this.fetch(
+              `https://www.googleapis.com/youtube/v3/commentThreads?part=snippet&maxResults=100&videoId=${videoId}`,
+              {
+                headers: { Authorization: `Bearer ${token}` },
+              }
+            )
+          ).json();
+          // the original text is only given to the one who wrote it
+          return (items || []).some(
+            (item: any) =>
+              this.commentText(
+                item.snippet?.topLevelComment?.snippet?.textOriginal
+              ) === pendingData.firstComment
+          );
+        };
+
+        await this.writeOnce(written, () =>
+          this.fetch(
+            'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json; charset=UTF-8',
+              },
+              body: JSON.stringify({
+                snippet: {
+                  videoId,
+                  topLevelComment: {
+                    snippet: { textOriginal: pendingData.firstComment },
+                  },
+                },
+              }),
+            },
+            this.identifier,
+            NO_RETRY
+          )
+        );
+      });
+    } catch (err) {
+      console.warn('YouTube did not take the first comment', {
+        videoId,
+        youtube: (err as any)?.details?.[0]?.json,
+        message: (err as any)?.message,
+      });
+      return 'the first comment';
     }
   }
 
@@ -1046,6 +1345,20 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
                   : {}),
               }
             : {}),
+          // a link to a video others cannot open is of no use
+          ...(settings?.next_video_label?.trim() &&
+          settings.playlistId &&
+          settings.type === 'public'
+            ? {
+                nextVideoLabel: settings.next_video_label.trim(),
+                ...(settings.defaultAudioLanguage
+                  ? { audioLanguage: settings.defaultAudioLanguage }
+                  : {}),
+              }
+            : {}),
+          ...(settings?.first_comment?.trim()
+            ? { firstComment: this.commentText(settings.first_comment) }
+            : {}),
         },
       },
     ];
@@ -1067,10 +1380,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       captions?: string;
       captionsLanguage?: string;
       captionsName?: string;
+      nextVideoLabel?: string;
+      audioLanguage?: string;
+      firstComment?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
-    // the upload is done, only the thumbnail is waiting for processing
+    // the upload is done, what is added to the video waits for processing
     if (pendingData.videoId) {
       return this.youtubeProcessingStatus(
         accessToken,
@@ -1095,9 +1411,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       return { status: 'pending', pendingData };
     }
 
-    // the upload completed: the video exists, only the thumbnail may be left
+    // the upload completed: the video exists, only what is added to it may be
+    // left
     if ('videoId' in probe) {
-      if (pendingData.thumbnail) {
+      if (
+        pendingData.thumbnail ||
+        pendingData.firstComment ||
+        pendingData.nextVideoLabel
+      ) {
         return this.youtubeProcessingStatus(
           accessToken,
           {
@@ -1146,6 +1467,9 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       captions?: string;
       captionsLanguage?: string;
       captionsName?: string;
+      nextVideoLabel?: string;
+      audioLanguage?: string;
+      firstComment?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -1258,8 +1582,19 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       }
 
       // the video was just created and is still processing: the status check
-      // waits for it before the thumbnail is set
-      if (pendingData.thumbnail) {
+      // waits for it before the thumbnail is set and the rest is written
+      if (
+        pendingData.thumbnail ||
+        pendingData.firstComment ||
+        pendingData.nextVideoLabel
+      ) {
+        // now, for an episode that comes out meanwhile and is ready earlier
+        await this.youtubeAddToPlaylist(
+          accessToken,
+          videoId,
+          pendingData,
+          integration
+        );
         return {
           status: 'pending',
           pendingData: { ...pendingData, videoId },
@@ -1277,6 +1612,18 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         integration
       ),
       await this.youtubeAddCaptions(
+        accessToken,
+        videoId,
+        pendingData,
+        integration
+      ),
+      await this.youtubeLinkPrevious(
+        accessToken,
+        videoId,
+        pendingData,
+        integration
+      ),
+      await this.youtubeAddFirstComment(
         accessToken,
         videoId,
         pendingData,
@@ -1612,7 +1959,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       // Fetch video statistics
       const response = await youtubeClient.videos.list({
-        part: ['statistics', 'snippet'],
+        part: ['statistics', 'snippet', 'contentDetails'],
         id: [postId],
       });
 
@@ -1666,86 +2013,27 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const startDate = dayjs(video.snippet?.publishedAt || undefined)
         .subtract(1, 'day')
         .format('YYYY-MM-DD');
-      const analytics = youtubeAnalytics(client);
-      const report = async (dimensions: string, metrics: string) => {
-        try {
-          const { data } = await analytics.reports.query({
-            ids: 'channel==MINE',
-            startDate,
-            endDate: today,
-            metrics,
-            filters: `video==${postId}`,
-            ...(dimensions ? { dimensions } : {}),
-          });
-          const columns = (data?.columnHeaders || []).map((p) => p.name!);
-          return (data?.rows || []).map((row) =>
-            columns.reduce(
-              (acc, name, index) => ({ ...acc, [name]: row[index] }),
-              {} as Record<string, any>
-            )
-          );
-        } catch (err: any) {
-          // a report YouTube refuses leaves the video statistics above
-          console.warn(
-            'YouTube Analytics report failed:',
-            err?.response?.status || '',
-            err?.message || ''
-          );
-          return [];
-        }
-      };
+      const report = (dimensions: string, metrics: string) =>
+        this.videoReport(
+          youtubeAnalytics(client),
+          postId,
+          startDate,
+          today,
+          dimensions,
+          metrics
+        );
 
-      const [[totals], retention, subscription] = await Promise.all([
-        report(
-          '',
-          'engagedViews,shares,averageViewDuration,averageViewPercentage,estimatedMinutesWatched,subscribersGained'
-        ),
-        report('elapsedVideoTimeRatio', 'audienceWatchRatio'),
-        report('subscribedStatus', 'views'),
-      ]);
+      const [totals = [], retention = [], subscription = []] =
+        await Promise.all([
+          report('', WATCH_METRICS.map(([name]) => name).join()),
+          report('elapsedVideoTimeRatio', RETENTION_METRICS),
+          report('subscribedStatus', 'views'),
+        ]);
 
-      for (const [name, key, label] of [
-        ['engagedViews', 'engaged_views', 'Engaged Views'],
-        ['shares', 'shares', 'Shares'],
-        [
-          'averageViewDuration',
-          'average_watch_time_seconds',
-          'Average Seconds Watched',
-        ],
-        [
-          'averageViewPercentage',
-          'average_view_percentage',
-          'Average Percentage Viewed',
-        ],
-        ['estimatedMinutesWatched', 'watch_time_minutes', 'Minutes Watched'],
-        ['subscribersGained', 'subscribers_gained', 'Subscribers Gained'],
-      ]) {
-        if (totals?.[name] === undefined) {
-          continue;
-        }
-        result.push({
-          key,
-          label,
-          percentageChange: 0,
-          ...(key === 'average_view_percentage' ? { average: true } : {}),
-          data: [{ total: String(totals[name]), date: today }],
-        });
-      }
-
-      // audienceWatchRatio can pass 1 where a part is watched again
-      if (retention.length) {
-        result.push({
-          key: 'audience_retention',
-          label: 'Audience Retention',
-          percentageChange: 0,
-          ratio: true,
-          data: [],
-          curve: retention.map((row) => ({
-            position: Number(row.elapsedVideoTimeRatio),
-            value: Number(row.audienceWatchRatio),
-          })),
-        });
-      }
+      result.push(
+        ...this.watchMetrics(totals[0], today),
+        ...this.retentionMetrics(retention, video, today)
+      );
 
       const views = result.find((metric) => metric.key === 'views');
       if (views && subscription.length) {
@@ -1781,5 +2069,350 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       );
       return [];
     }
+  }
+
+  // The rows of a report of one video, undefined when YouTube refuses it
+  private async videoReport(
+    analytics: youtubeAnalytics_v2.Youtubeanalytics,
+    videoId: string,
+    startDate: string,
+    endDate: string,
+    dimensions: string,
+    metrics: string
+  ): Promise<Record<string, any>[] | undefined> {
+    try {
+      const { data } = await analytics.reports.query({
+        ids: 'channel==MINE',
+        startDate,
+        endDate,
+        metrics,
+        filters: `video==${videoId}`,
+        ...(dimensions ? { dimensions } : {}),
+      });
+      const columns = (data?.columnHeaders || []).map((p) => p.name!);
+      return (data?.rows || []).map((row) =>
+        columns.reduce(
+          (acc, name, index) => ({ ...acc, [name]: row[index] }),
+          {} as Record<string, any>
+        )
+      );
+    } catch (err: any) {
+      console.warn(
+        'YouTube Analytics report failed:',
+        err?.response?.status || '',
+        err?.message || ''
+      );
+      return undefined;
+    }
+  }
+
+  private watchMetrics(
+    totals: Record<string, any> | undefined,
+    date: string
+  ): AnalyticsData[] {
+    return WATCH_METRICS.filter(
+      ([name]) => (totals?.[name] ?? null) !== null
+    ).map(([name, key, label]) => ({
+      key,
+      label,
+      percentageChange: 0,
+      delayed: true,
+      ...(key === 'average_view_percentage' ? { average: true } : {}),
+      data: [{ total: String(totals![name]), date }],
+    }));
+  }
+
+  private retentionMetrics(
+    rows: Record<string, any>[],
+    video: youtube_v3.Schema$Video | undefined,
+    date: string
+  ): AnalyticsData[] {
+    if (!rows.length) {
+      return [];
+    }
+
+    const seconds = dayjs
+      .duration(video?.contentDetails?.duration || 'PT0S')
+      .asSeconds();
+    // audienceWatchRatio can pass 1 where a part is watched again
+    const curve = rows.map((row) => ({
+      position: Number(row.elapsedVideoTimeRatio),
+      value: Number(row.audienceWatchRatio),
+    }));
+    const away = (point: { position: number }) =>
+      Math.abs(point.position * seconds - 30);
+    const early = curve.reduce((best, point) =>
+      away(point) < away(best) ? point : best
+    );
+    const relative = rows
+      .filter((row) => (row.relativeRetentionPerformance ?? null) !== null)
+      .map((row) => Number(row.relativeRetentionPerformance));
+    const ratio = (key: string, label: string, value: number) => ({
+      key,
+      label,
+      percentageChange: 0,
+      ratio: true,
+      delayed: true,
+      data: [{ total: String(+value.toFixed(4)), date }],
+    });
+
+    return [
+      {
+        key: 'audience_retention',
+        label: 'Audience Retention',
+        percentageChange: 0,
+        ratio: true,
+        delayed: true,
+        data: [],
+        curve,
+        ...(seconds ? { curveSeconds: seconds } : {}),
+      },
+      // the curve has 100 points, those of a long video can be a minute apart
+      ...(seconds > 30 && away(early) <= 15
+        ? [ratio('retention_30s', 'Still Watching at 0:30', early.value)]
+        : []),
+      // 0.5 is the median of the videos of a similar length
+      ...(relative.length
+        ? [
+            ratio(
+              'relative_retention',
+              'Retention Against Similar Videos',
+              relative.reduce((all, value) => all + value, 0) / relative.length
+            ),
+          ]
+        : []),
+    ];
+  }
+
+  async delayedPostAnalytics(
+    accessToken: string,
+    postId: string,
+    from: Date,
+    to: Date,
+    integration: Integration
+  ): Promise<{ metrics: AnalyticsData[]; missing: boolean }> {
+    const [startDate, endDate] = [from, to].map((date) =>
+      dayjs(date).tz(YOUTUBE_TIMEZONE).format('YYYY-MM-DD')
+    );
+    const { client, youtube, youtubeAnalytics } = clientAndYoutube();
+    client.setCredentials({ access_token: accessToken });
+
+    let video: youtube_v3.Schema$Video | undefined;
+    try {
+      const { data } = await youtube(client).videos.list({
+        part: ['contentDetails'],
+        id: [postId],
+      });
+      video = data.items?.[0];
+    } catch (err: any) {
+      if (err?.response?.status === 401) {
+        throw new RefreshToken(
+          this.identifier,
+          JSON.stringify(err.response.data || {}),
+          '{}'
+        );
+      }
+      throw err;
+    }
+
+    const report = (dimensions: string, metrics: string) =>
+      this.videoReport(
+        youtubeAnalytics(client),
+        postId,
+        startDate,
+        endDate,
+        dimensions,
+        metrics
+      );
+    const [totals, retention, reach] = await Promise.all([
+      report('', WATCH_METRICS.map(([name]) => name).join()),
+      report('elapsedVideoTimeRatio', RETENTION_METRICS),
+      this.thumbnailReach(
+        accessToken,
+        postId,
+        startDate,
+        endDate,
+        integration
+      ).catch((err) => {
+        // the Reporting API is turned on on its own in the Google project
+        console.warn('YouTube gave no reach reports', {
+          videoId: postId,
+          youtube: err?.details?.[0]?.json,
+          message: err?.message,
+        });
+        return undefined;
+      }),
+    ]);
+
+    return {
+      metrics: [
+        ...this.watchMetrics(totals?.[0], endDate),
+        ...this.retentionMetrics(retention || [], video, endDate),
+        ...(reach || []),
+      ],
+      missing: !totals?.length || !retention || !reach,
+    };
+  }
+
+  // How often the thumbnail of a video was shown and how often it was clicked,
+  // from the files YouTube makes for every day, with all the videos of the
+  // channel. Undefined when the file of a day is not there yet.
+  private async thumbnailReach(
+    accessToken: string,
+    videoId: string,
+    startDate: string,
+    endDate: string,
+    integration: Integration
+  ): Promise<AnalyticsData[] | undefined> {
+    const read = async (path: string, body?: any) =>
+      (
+        await this.fetch(`${REPORTING_URL}/${path}`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+          },
+          ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+        })
+      ).json();
+
+    const { jobs } = await read('jobs');
+    const job = (jobs || []).find(
+      (item: any) =>
+        item.reportTypeId === REACH_REPORT &&
+        !(item.expireTime && dayjs(item.expireTime).isBefore(dayjs()))
+    );
+    // YouTube makes the files only once they are asked for, the ones of the
+    // last 30 days too
+    if (!job) {
+      await read('jobs', { reportTypeId: REACH_REPORT, name: 'Postiz' });
+      return undefined;
+    }
+
+    const days: string[] = [];
+    for (
+      let day = startDate;
+      day <= endDate;
+      day = dayjs.utc(day).add(1, 'day').format('YYYY-MM-DD')
+    ) {
+      days.push(day);
+    }
+
+    const midnight = (day: string) =>
+      encodeURIComponent(dayjs.tz(day, YOUTUBE_TIMEZONE).toISOString());
+    const reports: any[] = [];
+    let pageToken = '';
+    do {
+      const page = await read(
+        `jobs/${job.id}/reports?pageSize=100&startTimeAtOrAfter=${midnight(
+          startDate
+        )}&startTimeBefore=${midnight(
+          dayjs.utc(endDate).add(1, 'day').format('YYYY-MM-DD')
+        )}${pageToken ? `&pageToken=${pageToken}` : ''}`
+      );
+      reports.push(...(page.reports || []));
+      pageToken = page.nextPageToken || '';
+    } while (pageToken);
+
+    let impressions = 0;
+    let clicks = 0;
+    for (const day of days) {
+      // a corrected day gets another file
+      const [report] = reports
+        .filter(
+          (item) =>
+            dayjs(item.startTime).tz(YOUTUBE_TIMEZONE).format('YYYY-MM-DD') ===
+            day
+        )
+        .sort((a, b) => dayjs(b.createTime).diff(dayjs(a.createTime)));
+      if (!report) {
+        return undefined;
+      }
+
+      const [shown, clicked] = (
+        await this.reachFile(accessToken, report, integration)
+      )[videoId] || [0, 0];
+      impressions += shown;
+      clicks += clicked;
+    }
+
+    // the documentation calls the rate a percentage and defines it as a ratio.
+    // A ratio never passes 1, so one file that does tells it for all of them.
+    const scale = (await ioRedis.get(REACH_PERCENT)) ? 100 : 1;
+    if (clicks > impressions * scale) {
+      return undefined;
+    }
+
+    return impressions
+      ? [
+          {
+            key: 'thumbnail_impressions',
+            label: 'Thumbnail Impressions',
+            percentageChange: 0,
+            delayed: true,
+            data: [{ total: String(impressions), date: endDate }],
+          },
+          {
+            key: 'thumbnail_click_rate',
+            label: 'Thumbnail Click Rate',
+            percentageChange: 0,
+            ratio: true,
+            delayed: true,
+            data: [
+              {
+                total: String(+(clicks / impressions / scale).toFixed(4)),
+                date: endDate,
+              },
+            ],
+          },
+        ]
+      : [];
+  }
+
+  // The impressions and clicks of the videos in one file, kept for the other
+  // videos and the later ages that need the same day
+  private async reachFile(
+    accessToken: string,
+    report: { id: string; downloadUrl: string },
+    integration: Integration
+  ): Promise<Record<string, [number, number]>> {
+    const key = `youtube-reach:${integration.internalId}:${report.id}`;
+    const kept = await ioRedis.get(key);
+    if (kept) {
+      return JSON.parse(kept);
+    }
+
+    const text = await (
+      await this.fetch(report.downloadUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      })
+    ).text();
+    const [header = '', ...lines] = text.split(/\r?\n/).filter(Boolean);
+    const columns = header.split(',');
+    if (REACH_COLUMNS.some((name) => !columns.includes(name))) {
+      throw new Error('The reach report has other columns');
+    }
+    const rows = lines.map((line) => {
+      const values = line.split(',');
+      const value = (name: string) => values[columns.indexOf(name)];
+      return {
+        id: value('video_id'),
+        impressions: Number(value('video_thumbnail_impressions')) || 0,
+        rate: Number(value('video_thumbnail_impressions_ctr')) || 0,
+      };
+    });
+    const videos: Record<string, [number, number]> = {};
+    for (const { id, impressions, rate } of rows) {
+      const [shown, clicked] = videos[id] || [0, 0];
+      videos[id] = [shown + impressions, clicked + impressions * rate];
+    }
+    // the rate of one row, or of a few impressions, can be anything
+    const shown = sumBy(rows, (row) => row.impressions);
+    const clicked = sumBy(rows, (row) => row.impressions * row.rate);
+    if (shown >= 10 && clicked > shown) {
+      await ioRedis.set(REACH_PERCENT, '1');
+    }
+
+    await ioRedis.set(key, JSON.stringify(videos), 'EX', 45 * 24 * 60 * 60);
+    return videos;
   }
 }

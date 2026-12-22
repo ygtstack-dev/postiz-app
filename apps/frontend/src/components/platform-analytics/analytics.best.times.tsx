@@ -141,7 +141,7 @@ export const BestTimes: FC<{ integrationId: string }> = ({ integrationId }) => {
         <div className="text-[14px] text-textItemBlur">
           {t(
             'analytics_best_times_missing',
-            '{{posts}} posts have the views of their first day. The hours are compared after {{missing}} more.',
+            'Posts with the views of their first day: {{posts}}. The hours are compared after {{missing}} more.',
             { posts: data.posts, missing: data.missing }
           )}
         </div>

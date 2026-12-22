@@ -22,6 +22,10 @@ jest.mock(
     fileTypeFromBuffer: async (bytes: Buffer) =>
       bytes.subarray(4, 8).toString() === 'ftyp'
         ? { mime: 'video/mp4', ext: 'mp4' }
+        : bytes.subarray(0, 4).toString() === 'GIF8'
+        ? { mime: 'image/gif', ext: 'gif' }
+        : bytes.subarray(0, 4).toString() === '%PDF'
+        ? { mime: 'application/pdf', ext: 'pdf' }
         : undefined,
   }),
   { virtual: true }
@@ -339,6 +343,39 @@ describe('ChunkedUpload', () => {
     );
     expect(save).not.toHaveBeenCalled();
     expect(staged()).toEqual([]);
+  });
+
+  it.each([
+    ['a document', '%PDF', 1024],
+    ['a picture over 10 MB', 'GIF8', 10 * MB + 1],
+  ])('keeps %s out of the library', async (_name, start, size) => {
+    const page = Buffer.alloc(size);
+    page.write(start);
+    const { id, partSize } = await upload.create('org-a', { size });
+    for (const [i, piece] of parts(page, partSize).entries()) {
+      await send(id, i + 1, piece);
+    }
+
+    expect(await status(upload.complete('org-a', id, undefined, save))).toBe(
+      400
+    );
+    expect(save).not.toHaveBeenCalled();
+    expect(staged()).toEqual([]);
+  });
+
+  it('takes a picture of 10 MB', async () => {
+    const picture = Buffer.alloc(10 * MB);
+    picture.write('GIF8');
+    const { id, partSize } = await upload.create('org-a', {
+      size: picture.length,
+    });
+    for (const [i, piece] of parts(picture, partSize).entries()) {
+      await send(id, i + 1, piece);
+    }
+
+    expect(await status(upload.complete('org-a', id, undefined, save))).toBe(
+      'accepted'
+    );
   });
 
   it('takes files up to the one limit of the instance', async () => {

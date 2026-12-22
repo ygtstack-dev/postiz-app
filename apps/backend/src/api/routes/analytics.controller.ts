@@ -20,6 +20,14 @@ export class AnalyticsController {
     private _postMetricsService: PostMetricsService
   ) {}
 
+  @Get('/scorecard')
+  async scorecard(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: ComparePostsDto
+  ) {
+    return this._postMetricsService.scorecard(org.id, query.hours || 168);
+  }
+
   @Get('/:integration')
   async getIntegration(
     @GetOrgFromRequest() org: Organization,

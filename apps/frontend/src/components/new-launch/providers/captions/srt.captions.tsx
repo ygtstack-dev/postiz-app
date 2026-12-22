@@ -43,27 +43,28 @@ export const SrtCaptions: FC<{
   return (
     <div className="flex flex-col mt-[18px]">
       <div className="flex gap-[10px] mb-[8px]">
-        <label className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100">
+        <label className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100 focus-within:opacity-100 focus-within:border-newTextColor/60">
           {t('captions_load_srt', 'Load an .srt file')}
           <input
             type="file"
             accept=".srt"
-            className="hidden"
+            className="sr-only"
             onChange={loadFile}
           />
         </label>
         {!!captions && (
-          <div
+          <button
+            type="button"
             onClick={() =>
               setValue('captions', '', {
                 shouldDirty: true,
                 shouldValidate: true,
               })
             }
-            className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100"
+            className="h-[30px] px-[12px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[12px] opacity-70 hover:opacity-100 focus-visible:opacity-100 focus-visible:border-newTextColor/60"
           >
             {t('remove', 'Remove')}
-          </div>
+          </button>
         )}
       </div>
       <Textarea
@@ -81,6 +82,7 @@ export const SrtCaptions: FC<{
           {withName && (
             <Input
               label={t('captions_track_name', 'Captions track name (optional)')}
+              maxLength={150}
               {...register('captions_name')}
             />
           )}

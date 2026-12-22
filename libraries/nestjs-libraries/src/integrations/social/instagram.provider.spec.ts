@@ -373,7 +373,11 @@ describe('InstagramProvider.channelVideos', () => {
       });
       return new Response(
         JSON.stringify({
-          data: [media('v1', 'VIDEO'), media('i1', 'IMAGE'), media('v2', 'VIDEO')],
+          data: [
+            media('v1', 'VIDEO'),
+            media('i1', 'IMAGE'),
+            media('v2', 'VIDEO'),
+          ],
         }),
         { status: 200 }
       );

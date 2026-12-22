@@ -94,6 +94,8 @@ module.exports = {
         newTableHeader: 'var(--new-table-header)',
         newTableText: 'var(--new-table-text)',
         newTableTextFocused: 'var(--new-table-text-focused)',
+        newIncrease: 'var(--new-increase)',
+        newDecrease: 'var(--new-decrease)',
         newChart1: 'var(--new-chart-1)',
         newChart2: 'var(--new-chart-2)',
         newChart3: 'var(--new-chart-3)',

@@ -448,7 +448,12 @@ describe('PostsService putting a post back in the queue', () => {
     [
       'a new date',
       (service) =>
-        service.changeDate('org-1', 'post-1', '2030-01-01T00:00:00', 'schedule'),
+        service.changeDate(
+          'org-1',
+          'post-1',
+          '2030-01-01T00:00:00',
+          'schedule'
+        ),
     ],
     [
       'a new state',
@@ -477,14 +482,17 @@ describe('PostsService putting a post back in the queue', () => {
     }
   );
 
-  it.each(ways)('saves %s while the media cleanup waits', async (_name, run) => {
-    const { service, written, startWorkflow } = setup([]);
+  it.each(ways)(
+    'saves %s while the media cleanup waits',
+    async (_name, run) => {
+      const { service, written, startWorkflow } = setup([]);
 
-    await run(service);
+      await run(service);
 
-    expect(written).toEqual([true]);
-    expect(startWorkflow).toHaveBeenCalledTimes(1);
-  });
+      expect(written).toEqual([true]);
+      expect(startWorkflow).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('lets a post whose file was deleted become a draft', async () => {
     const { service, repository } = setup(['m-1'], 'QUEUE');
@@ -821,7 +829,10 @@ describe('PostsService.failedPost', () => {
   };
 
   it.each([
-    ['a text the workflow ends with', 'Could not publish after several attempts'],
+    [
+      'a text the workflow ends with',
+      'Could not publish after several attempts',
+    ],
     ['a refusal of the platform', activityFailure({ type: 'bad_body' })],
     ['a channel to reconnect', activityFailure({ type: 'refresh_token' })],
     ['an unknown outcome', activityFailure({ timeoutType: 'START_TO_CLOSE' })],
@@ -877,7 +888,7 @@ describe('PostsService.checkUpcomingPosts', () => {
       posts?: ReturnType<typeof upcoming>[];
       channel?: string;
       validation?: Record<string, any>;
-      sizes?: Record<string, number | undefined>;
+      sizes?: Record<string, number | undefined> | Error;
       settings?: object;
     } = {}
   ) => {
@@ -915,8 +926,12 @@ describe('PostsService.checkUpcomingPosts', () => {
       .mockResolvedValue([{ ...valid, ...options.validation }] as any);
     (service as any).storage = {
       isStoredUrl: (url: string) => url.startsWith('https://app/uploads/'),
-      fileSize: async (url: string) =>
-        options.sizes ? options.sizes[url] : 1024,
+      fileSize: async (url: string) => {
+        if (options.sizes instanceof Error) {
+          throw options.sizes;
+        }
+        return options.sizes ? options.sizes[url] : 1024;
+      },
     };
     return {
       service,
@@ -983,6 +998,16 @@ describe('PostsService.checkUpcomingPosts', () => {
     );
   });
 
+  it('stays silent about files the storage could not look at', async () => {
+    const { service, inAppNotification } = setup({
+      sizes: new Error('timeout'),
+    });
+
+    await service.checkUpcomingPosts();
+
+    expect(inAppNotification).not.toHaveBeenCalled();
+  });
+
   it('names a cover of the settings that is gone', async () => {
     const { service, inAppNotification } = setup({
       settings: { thumbnail: { path: 'https://app/uploads/cover.jpg' } },
@@ -1033,9 +1058,7 @@ describe('PostsService.checkUpcomingPosts', () => {
 
     const moved = setup({
       ...problem,
-      posts: [
-        upcoming({ publishDate: new Date('2026-12-22T20:00:00.000Z') }),
-      ],
+      posts: [upcoming({ publishDate: new Date('2026-12-22T20:00:00.000Z') })],
     });
     await moved.service.checkUpcomingPosts();
     expect(moved.inAppNotification).toHaveBeenCalledTimes(1);
@@ -1164,16 +1187,23 @@ describe('PostsService.createPostOnce', () => {
         {} as any,
         {} as any
       ),
-      ...(Array(10).fill({}) as [any, any, any, any, any, any, any, any, any, any])
+      ...(Array(10).fill({}) as [
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any
+      ])
     );
     const ensureWorkflow = jest
       .spyOn(service, 'ensureWorkflow')
       .mockResolvedValue(undefined);
-    const create = (
-      org = 'org-1',
-      saved: Partial<Row>[] = [{}],
-      err?: Error
-    ) =>
+    const create = (org = 'org-1', saved: Partial<Row>[] = [{}], err?: Error) =>
       jest.fn(async (batch: string) => {
         saved.forEach((row, index) =>
           rows.push({
@@ -1228,6 +1258,27 @@ describe('PostsService.createPostOnce', () => {
 
     await expect(first).rejects.toThrow('too late');
     expect(values.has(key)).toBe(true);
+  });
+
+  it.each([
+    ['the group of a post', { group: 'group-1' }],
+    ['the id of a post', { value: [{ id: 'post-1', content: 'a' }] }],
+  ])('refuses to protect a request with %s', async (_name, change) => {
+    const { service, create, values } = setup();
+    const run = create();
+
+    expect(
+      await refusal(
+        service.createPostOnce(
+          'org-1',
+          'k',
+          { ...request, posts: [{ ...request.posts[0], ...change }] },
+          run
+        )
+      )
+    ).toEqual({ status: 400, code: 'idempotency_new_posts_only' });
+    expect(run).not.toHaveBeenCalled();
+    expect(values.size).toBe(0);
   });
 
   it('answers a repeated request with the posts of the first one', async () => {
@@ -1553,12 +1604,15 @@ describe('PostsService.createPostOnce', () => {
     ).toEqual({ status: 422, code: 'idempotency_mismatch' });
   });
 
-  it.each(['', 'a b', 'ş', 'x'.repeat(256)])('refuses the key %j', async (key) => {
-    const { service, create } = setup();
-    expect(
-      await refusal(service.createPostOnce('org-1', key, request, create()))
-    ).toEqual({ status: 400, code: 'idempotency_key_invalid' });
-  });
+  it.each(['', 'a b', 'ş', 'x'.repeat(256)])(
+    'refuses the key %j',
+    async (key) => {
+      const { service, create } = setup();
+      expect(
+        await refusal(service.createPostOnce('org-1', key, request, create()))
+      ).toEqual({ status: 400, code: 'idempotency_key_invalid' });
+    }
+  );
 });
 
 describe('PostsService.movePost', () => {
@@ -1583,7 +1637,18 @@ describe('PostsService.movePost', () => {
     }));
     const service = new PostsService(
       { getPostById, changeDate } as any,
-      ...(Array(10).fill({}) as [any, any, any, any, any, any, any, any, any, any])
+      ...(Array(10).fill({}) as [
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any
+      ])
     );
     const startWorkflow = jest
       .spyOn(service, 'startWorkflow')
@@ -1616,8 +1681,9 @@ describe('PostsService.movePost', () => {
   it.each([
     ['nothing waits for the new date', undefined],
     ['the old date is still waited for', 'run-1'],
-  ])('says when %s', async (_name, run) => {
-    const { service, publishRun } = setup({});
+  ])('keeps the old date when %s', async (_name, run) => {
+    const publishDate = new Date(Date.now() + 60 * 60 * 1000);
+    const { service, publishRun, changeDate } = setup({ publishDate });
     publishRun.mockResolvedValue(run);
 
     const err: any = await service
@@ -1626,6 +1692,14 @@ describe('PostsService.movePost', () => {
 
     expect(err.getStatus()).toBe(503);
     expect(err.getResponse().code).toBe('post_not_scheduled');
+    // so that a request sent again is refused once the old date is there
+    expect(changeDate.mock.calls.at(-1)).toEqual([
+      'org-1',
+      'post-1',
+      publishDate.toISOString(),
+      false,
+      'update',
+    ]);
   });
 
   it('leaves a draft a draft', async () => {
@@ -1673,6 +1747,43 @@ describe('PostsService.movePost', () => {
 });
 
 describe('PostsService.checkPostAnalytics in the background', () => {
+  afterEach(() => (ioRedis as any).data.clear());
+
+  it('reads the numbers of this moment, not the ones kept for the dashboard', async () => {
+    const views = (total: string) => [
+      { label: 'Views', data: [{ total, date: '2026-12-22' }] },
+    ];
+    const integration = {
+      id: 'channel-1',
+      token: 'token',
+      providerIdentifier: 'youtube',
+      tokenExpiration: new Date(Date.now() + 60 * 60 * 1000),
+    };
+    const service = new PostsService(
+      {
+        getPostById: jest
+          .fn()
+          .mockResolvedValue({ id: 'post-1', releaseId: 'v1', integration }),
+      } as any,
+      {
+        getSocialIntegration: () => ({
+          postAnalytics: jest.fn().mockResolvedValue(views('9')),
+        }),
+      } as any,
+      { withPeriodTotals: (list: any) => list } as any,
+      ...(Array(8).fill({}) as [any, any, any, any, any, any, any, any])
+    );
+    await ioRedis.set(
+      'integration:org-1:post-1:30',
+      JSON.stringify(views('5'))
+    );
+
+    const read = (quiet: boolean) =>
+      service.checkPostAnalytics('org-1', 'post-1', 30, false, quiet);
+    expect(await read(false)).toEqual(views('5'));
+    expect(await read(true)).toEqual(views('9'));
+  });
+
   it('asks for a token without marking the channel when it gets none', async () => {
     const refresh = jest.fn().mockResolvedValue(false);
     const integration = {
@@ -1700,13 +1811,102 @@ describe('PostsService.checkPostAnalytics in the background', () => {
   });
 });
 
+describe('PostsService.delayedPostAnalytics', () => {
+  const setup = (post: Record<string, any> = {}, late?: jest.Mock) => {
+    const integration = {
+      id: 'channel-1',
+      token: 'token',
+      providerIdentifier: 'youtube',
+      tokenExpiration: new Date(Date.now() + 60 * 60 * 1000),
+      ...post.integration,
+    };
+    const refresh = jest.fn().mockResolvedValue({ accessToken: 'new-token' });
+    const delayedPostAnalytics =
+      late || jest.fn().mockResolvedValue({ metrics: [], missing: false });
+    const service = new PostsService(
+      {
+        getPostById: jest.fn().mockResolvedValue({
+          id: 'post-1',
+          releaseId: 'video-1',
+          publishDate: new Date('2026-12-01T10:00:00Z'),
+          publishedAt: new Date('2026-12-01T10:20:00Z'),
+          ...post,
+          integration,
+        }),
+      } as any,
+      { getSocialIntegration: () => ({ delayedPostAnalytics }) } as any,
+      { withPeriodTotals: (metrics: any) => metrics } as any,
+      ...(Array(4).fill({}) as [any, any, any, any]),
+      { refresh } as any,
+      ...(Array(3).fill({}) as [any, any, any])
+    );
+    return { service, refresh, delayedPostAnalytics, integration };
+  };
+
+  it('asks for the period from the publication to the age', async () => {
+    const { service, delayedPostAnalytics, integration } = setup();
+
+    expect(await service.delayedPostAnalytics('org-1', 'post-1', 24)).toEqual({
+      metrics: [],
+      missing: false,
+    });
+    expect(delayedPostAnalytics).toHaveBeenCalledWith(
+      'token',
+      'video-1',
+      new Date('2026-12-01T10:20:00Z'),
+      new Date('2026-12-02T10:20:00Z'),
+      integration
+    );
+  });
+
+  it('tries once more with a new token', async () => {
+    const late = jest
+      .fn()
+      .mockRejectedValueOnce(new RefreshToken('youtube', '{}', '{}'))
+      .mockResolvedValue({ metrics: [], missing: false });
+    const { service, refresh } = setup({}, late);
+
+    await service.delayedPostAnalytics('org-1', 'post-1', 24);
+
+    // in the background: a failed refresh leaves the channel as it is
+    expect(refresh).toHaveBeenCalledWith(expect.anything(), '', true);
+    expect(late.mock.calls.map(([token]) => token)).toEqual([
+      'token',
+      'new-token',
+    ]);
+  });
+
+  it.each([
+    ['that was not published', { releaseId: null }],
+    ['whose id is not known', { releaseId: 'missing' }],
+    ['of a deleted channel', { integration: { deletedAt: new Date() } }],
+  ])('does not ask for a post %s', async (_case, post) => {
+    const { service, delayedPostAnalytics } = setup(post);
+
+    expect(
+      await service.delayedPostAnalytics('org-1', 'post-1', 24)
+    ).toBeUndefined();
+    expect(delayedPostAnalytics).not.toHaveBeenCalled();
+  });
+});
+
 describe('PostsService, the publish workflow of a post', () => {
   const setup = (describeRun: () => Promise<any>) => {
     const signalWithStart = jest.fn().mockResolvedValue(undefined);
     const getHandle = jest.fn(() => ({ describe: describeRun }));
     const service = new PostsService(
       ...([...Array(11).fill({})] as [
-        any, any, any, any, any, any, any, any, any, any, any
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any
       ])
     );
     (service as any)._temporalService = {
@@ -1778,7 +1978,18 @@ describe('PostsService.getPosts', () => {
   const post = { id: 'post-1', hasVideo: true };
   const service = new PostsService(
     { getPosts: async () => [post] } as any,
-    ...(Array(10).fill({}) as [any, any, any, any, any, any, any, any, any, any])
+    ...(Array(10).fill({}) as [
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any,
+      any
+    ])
   );
 
   it('tells the calendar, and only the calendar, that a post has a video', async () => {
@@ -1812,20 +2023,23 @@ describe('PostsRepository, a video in the lists of the calendar', () => {
   it.each([
     ['a video', row.image, true],
     ['a picture', '[{"path":"https://app/uploads/a.png"}]', false],
-  ])('says for %s if there is one, without the files', async (_n, image, has) => {
-    const lists = [
-      await repository(image).getPosts('o', {
-        startDate: '2026-12-01',
-        endDate: '2026-12-31',
-      } as any),
-      (await repository(image).getPostsList('o', {} as any)).posts,
-      (await repository(image).searchPosts('o', { keywords: 'bölüm' } as any))
-        .posts,
-    ];
+  ])(
+    'says for %s if there is one, without the files',
+    async (_n, image, has) => {
+      const lists = [
+        await repository(image).getPosts('o', {
+          startDate: '2026-12-01',
+          endDate: '2026-12-31',
+        } as any),
+        (await repository(image).getPostsList('o', {} as any)).posts,
+        (await repository(image).searchPosts('o', { keywords: 'bölüm' } as any))
+          .posts,
+      ];
 
-    for (const [post] of lists) {
-      expect(post).toMatchObject({ id: 'post-1', hasVideo: has });
-      expect(post).not.toHaveProperty('image');
+      for (const [post] of lists) {
+        expect(post).toMatchObject({ id: 'post-1', hasVideo: has });
+        expect(post).not.toHaveProperty('image');
+      }
     }
-  });
+  );
 });

@@ -11,6 +11,7 @@ import {
 } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import { useSettings } from '@gitroom/frontend/components/launches/helpers/use.values';
 import { Input } from '@gitroom/react/form/input';
+import { Textarea } from '@gitroom/react/form/textarea';
 import { MediumTags } from '@gitroom/frontend/components/new-launch/providers/medium/medium.tags';
 import { useWatch } from 'react-hook-form';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
@@ -152,6 +153,45 @@ const YoutubeSettings: FC = () => {
           })}
         />
       )}
+      {!!playlistId && (
+        <div className="flex flex-col gap-[6px]">
+          <div className="text-[14px]">
+            {t(
+              'youtube_next_video_label',
+              'Text of the link in the previous video of the playlist'
+            )}
+          </div>
+          <div className="text-[12px] opacity-70">
+            {t(
+              'youtube_next_video_note',
+              'When this video is out, a link to it is added to the description of the public video before it, for example "Next episode: https://youtu.be/...". Only for public videos. Leave it empty to add nothing.'
+            )}
+          </div>
+          <Input
+            label=""
+            placeholder={t('youtube_next_video_placeholder', 'Next episode')}
+            maxLength={100}
+            {...register('next_video_label')}
+          />
+        </div>
+      )}
+      <div className="flex flex-col gap-[6px]">
+        <div className="text-[14px]">
+          {t('youtube_first_comment', 'First comment')}
+        </div>
+        <div className="text-[12px] opacity-70">
+          {t(
+            'youtube_first_comment_note',
+            'The channel writes it under the video once it is uploaded. Not for private videos or videos made for kids. YouTube lets you pin it only on its own pages.'
+          )}
+        </div>
+        <Textarea
+          label=""
+          className="!min-h-[90px]"
+          maxLength={2000}
+          {...register('first_comment')}
+        />
+      </div>
       <SrtCaptions languagePlaceholder="tr" withName />
       <div className="flex flex-col gap-[18px]">
         <Checkbox
@@ -214,4 +254,5 @@ export default withProvider({
   CustomPreviewComponent: YoutubePreview,
   dto: YoutubeSettingsDto,
   maximumCharacters: 5000,
+  defaultSettings: { notifySubscribers: true, embeddable: true },
 });

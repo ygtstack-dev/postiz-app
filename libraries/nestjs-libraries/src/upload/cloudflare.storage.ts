@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -246,6 +247,24 @@ class CloudflareStorage implements IUploadProvider {
         ContentType: contentType,
       })
     );
+  }
+
+  // Accepts either the public URL or the bare key
+  async fileSize(filePath: string): Promise<number | undefined> {
+    try {
+      const { ContentLength } = await this._client.send(
+        new HeadObjectCommand({
+          Bucket: this._bucketName,
+          Key: filePath.split('/').pop(),
+        })
+      );
+      return ContentLength;
+    } catch (err: any) {
+      if (err?.$metadata?.httpStatusCode === 404) {
+        return undefined;
+      }
+      throw err;
+    }
   }
 
   // Accepts either the public URL or the bare key

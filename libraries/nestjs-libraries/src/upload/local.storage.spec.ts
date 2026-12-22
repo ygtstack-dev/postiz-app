@@ -46,4 +46,14 @@ describe('LocalStorage.fileSize', () => {
       await storage.fileSize('https://app.example/uploads/../secret.txt')
     ).toBeUndefined();
   });
+
+  it('fails while the disk does not tell', async () => {
+    const storage = new LocalStorage(uploads);
+
+    await expect(
+      storage.fileSize(
+        `https://app.example/uploads/2026/12/01/${'a'.repeat(300)}.mp4`
+      )
+    ).rejects.toMatchObject({ code: 'ENAMETOOLONG' });
+  });
 });

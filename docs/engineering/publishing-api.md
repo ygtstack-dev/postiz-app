@@ -2,6 +2,8 @@
 
 What this fork adds to the public API, the webhooks and the monitoring. The paths are behind `/api`; the public API takes the API key in `Authorization`. The design is in [the spec](../superpowers/specs/2026-12-22-publishing-reliability-design.md).
 
+The refusals below answer `{ "code": "<code>", "message": "<text>" }`. The older endpoints of the public API answer `{ "msg": "<text>" }`.
+
 ## Creating posts safely
 
 `POST /public/v1/posts` with an `Idempotency-Key` header (1 to 255 characters, no spaces) creates the posts once, however often it is sent. Take one key per attempt of the user and send the same body again after a timeout.
@@ -9,6 +11,8 @@ What this fork adds to the public API, the webhooks and the monitoring. The path
 | Answer | Meaning |
 | --- | --- |
 | 200/201 with `Idempotent-Replayed: true` | The first request was successful, this is its answer |
+| 400 `idempotency_key_invalid` | The key is empty, too long or has spaces |
+| 400 `idempotency_new_posts_only` | The request names the `group` or the `id` of posts. A key only protects new ones |
 | 409 `idempotency_in_progress` | The first request still runs, ask again in a few seconds. When the server stopped during that request, this can last 10 minutes |
 | 409 `idempotency_outcome_unknown` | The first request stopped while it saved: a channel, a comment or the tags are missing. The message names the posts, check them before sending a new key |
 | 422 `idempotency_mismatch` | The key belongs to another body. When the server lost its record of the first request (it stopped, or Redis was emptied), it only checks that the saved posts belong to the same channels and that none is missing |
@@ -19,7 +23,16 @@ A post whose media was deleted from the library is refused with 400 `media_delet
 
 `setId` in the body starts every post from the settings of the same channel in that set; settings in the request win. The captions file of a set is never used, it belongs to one video. Refusals: 404 `set_not_found`, 400 `set_channel_not_found`.
 
-`PUT /public/v1/posts/:id/date` with `{ "date": "2026-12-24T18:00:00.000Z" }` moves a draft or a scheduled post that goes out in more than a minute. Refusals: 404 `post_not_found`, 409 `post_not_movable`, 400 `date_in_past`. 503 `post_not_scheduled` means that the date is saved but the publishing job could not be moved to it: send the same request again. Until one succeeds the post still goes out at its old date.
+`PUT /public/v1/posts/:id/date` with `{ "date": "2026-12-24T18:00:00.000Z" }` moves a draft or a scheduled post that goes out in more than a minute. Refusals: 404 `post_not_found`, 409 `post_not_movable`, 400 `date_in_past`. 503 `post_not_scheduled` means that the publishing job could not be moved: the post keeps its old date, send the same request again. The date needs a time (`2026-12-24T18:00:00.000Z`); without a zone it is read as UTC.
+
+### YouTube settings of this fork
+
+| Setting | What it does |
+| --- | --- |
+| `next_video_label` | With a `playlistId` and a public video: the public video of the channel that came out right before it in the playlist gets `<label>: https://youtu.be/<id>` at the end of its description. Give two episodes of a playlist more time between them than an upload takes: what counts is when YouTube published them, and a smaller file can overtake |
+| `first_comment` | The channel writes this comment (at most 2,000 characters) once the video is processed. Refused for a private video and one made for kids. YouTube has no request to pin a comment |
+
+Neither fails the post: when YouTube refuses one of them, the video is live and the `error` of the post says what is missing. A label is not added when the previous video has no audio language and the new one gives none (`defaultAudioLanguage`), because YouTube would set it to English.
 
 ## Uploading a large file
 
@@ -43,12 +56,24 @@ A post whose media was deleted from the library is refused with 400 `media_delet
 
 | Request | Answer |
 | --- | --- |
-| `GET /public/v1/analytics/:integration/videos` | The newest videos of a YouTube, Facebook, Instagram or TikTok channel, also those not published from here. A number the platform does not give is `null` |
+| `GET /public/v1/analytics/:integration/videos` | The newest videos of a YouTube, Facebook, Instagram or TikTok channel, also those not published from here. A number the platform does not give is `null`. Refusals: 400 `channel_unavailable` (reconnect the channel), 400 `videos_refused` with the text of the platform, 429 `rate_limited` |
 | `GET /public/v1/analytics/post/:postId/history` | The numbers of a post 6, 24, 72, 168 and 672 hours after publishing |
 | `GET /public/v1/analytics/:integration/compare?hours=24` | The posts of a channel at the same age, with the median of every metric |
 | `GET /public/v1/analytics/:integration/best-times?timezone=Europe/Istanbul` | The median views of the first 24 hours by hour and weekday (0 is Sunday). `missing` says how many posts are needed until there is an answer |
 
-The numbers are kept from the first start of this version on. Older posts have none. A post that is published again starts over, its earlier numbers are not shown. Keeping them, and the check behind `post.at_risk`, needs `RUN_CRON=true` like the media cleanup.
+The numbers are kept from the first start of this version on. Older posts have none. A post that is published again starts over, its earlier numbers are not shown.
+
+YouTube is days late with a part of them: watch time, `retention_30s`, `relative_retention`, the retention curve, `thumbnail_impressions` and `thumbnail_click_rate`. They are added to the ages from 24 hours on, about four days after that age, for the days (in California, as YouTube counts them) from the publication to it. `retention_30s` is left out for a video over 75 minutes: its curve has no point near 0:30. Until then `waiting` is `true`; after ten more days the age stays as it is. `history` has the curve in the `curve` of `audience_retention` (`position` is 0 to 1 of the `seconds` of the video), `compare` has the curves and their median in `retention`.
+
+Keeping the numbers, and the check behind `post.at_risk`, needs `RUN_CRON=true` like the media cleanup. So does the summary every organization gets on Monday after 06:00 UTC: the posts that were a day old between the last two Mondays at 06:00 UTC, by the views of their first day.
+
+### Turning on the thumbnail numbers
+
+Enable the **YouTube Reporting API** in the Google Cloud project of the YouTube client; the channels need no reconnect. YouTube starts the reports at the first request and has the first file within two days. Without the API everything else works and the thumbnail numbers stay empty.
+
+## Questions to the assistant
+
+The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels).
 
 ## Webhooks
 
@@ -58,7 +83,7 @@ A webhook chooses its events; one that existed before gets `post.published` only
 | --- | --- | --- |
 | `post.published` | Published | |
 | `post.failed` | The publish ended with an error | `error` |
-| `post.at_risk` | Due in the next 6 hours and probably not publishable: the channel must be reconnected, a file is missing, settings are refused | `problems` |
+| `post.at_risk` | Due in the next 6 hours and probably not publishable: the channel must be reconnected, a file is missing, settings are refused. Checked once an hour, so not for a post made shortly before, and a repeating post is only checked before its first time | `problems` |
 
 The body is an array of posts. Do not publish again on `post.failed` alone: with a filled `releaseURL` the post is live and only a part of it failed (its thumbnail, a comment), and `error` can also say that the platform did not confirm the post. `error` is `null` when nothing readable is known.
 
@@ -66,7 +91,7 @@ Answer with 2xx within 15 seconds. Otherwise the delivery is tried again after 1
 
 Give the final address: only a `post.published` without a secret follows a redirect. For every other delivery a redirect counts as a failure, because it would lose the body.
 
-"Send test" sends example posts as `post.published`. The test of a saved webhook is signed with its secret, and its `X-Postiz-Delivery` starts with `test_`.
+"Send test" sends example posts as `post.published`. The test of a saved address is signed with its secret, and its `X-Postiz-Delivery` starts with `test_`.
 
 With a secret (Settings, Webhooks, Edit) every request has `X-Postiz-Signature: t=<seconds>,v1=<signature>`:
 
@@ -74,12 +99,14 @@ With a secret (Settings, Webhooks, Edit) every request has `X-Postiz-Signature: 
 const { createHmac, timingSafeEqual } = require('crypto');
 
 // rawBody is the text of the request as it arrived, before it is parsed
-function isFromPostiz(header, rawBody, secret) {
+function isFromPostiz(headers, rawBody, secret) {
   const { t, v1 } = Object.fromEntries(
-    header.split(',').map((part) => part.split('='))
+    headers['x-postiz-signature'].split(',').map((part) => part.split('='))
   );
+  const event = headers['x-postiz-event'];
+  const delivery = headers['x-postiz-delivery'];
   const expected = createHmac('sha256', secret)
-    .update(`${t}.${rawBody}`)
+    .update(`${t}.${event}.${delivery}.${rawBody}`)
     .digest('hex');
   return (
     Math.abs(Date.now() / 1000 - Number(t)) < 300 &&

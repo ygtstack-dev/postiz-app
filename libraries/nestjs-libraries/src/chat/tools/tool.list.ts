@@ -21,6 +21,10 @@ import { PostAttachmentsTool } from '@gitroom/nestjs-libraries/chat/tools/post.a
 import { DeletePostTool } from '@gitroom/nestjs-libraries/chat/tools/delete.post.tool';
 import { IntegrationAnalyticsTool } from '@gitroom/nestjs-libraries/chat/tools/integration.analytics.tool';
 import { PostAnalyticsTool } from '@gitroom/nestjs-libraries/chat/tools/post.analytics.tool';
+import { PostsCompareTool } from '@gitroom/nestjs-libraries/chat/tools/posts.compare.tool';
+import { PostHistoryTool } from '@gitroom/nestjs-libraries/chat/tools/post.history.tool';
+import { BestTimesTool } from '@gitroom/nestjs-libraries/chat/tools/best.times.tool';
+import { PostsScorecardTool } from '@gitroom/nestjs-libraries/chat/tools/posts.scorecard.tool';
 import { UploadWidgetTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.tool';
 import { UploadWidgetTicketTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.ticket.tool';
 import { UploadWidgetStatusTool } from '@gitroom/nestjs-libraries/chat/tools/upload.widget.status.tool';
@@ -38,6 +42,10 @@ export const toolList = [
   DeletePostTool,
   IntegrationAnalyticsTool,
   PostAnalyticsTool,
+  PostsCompareTool,
+  PostHistoryTool,
+  BestTimesTool,
+  PostsScorecardTool,
   GenerateVideoOptionsTool,
   VideoFunctionTool,
   GenerateVideoTool,

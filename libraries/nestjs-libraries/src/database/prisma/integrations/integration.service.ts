@@ -23,6 +23,7 @@ import {
   Disconnect,
   NotEnoughScopes,
   RefreshToken,
+  refusalMessage,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
@@ -455,6 +456,21 @@ export class IntegrationService {
               'The platform limits the requests of this channel, try again in a few minutes',
           },
           429
+        );
+      }
+      if (err instanceof RefreshToken || err instanceof Disconnect) {
+        throw new HttpException(
+          {
+            code: 'channel_unavailable',
+            message: 'The platform refused the token, reconnect the channel',
+          },
+          400
+        );
+      }
+      if (err instanceof BadBody) {
+        throw new HttpException(
+          { code: 'videos_refused', message: refusalMessage(err) },
+          400
         );
       }
       throw err;

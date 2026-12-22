@@ -80,6 +80,7 @@ export class LoadToolsService {
         - Generate videos for posts
         - Generate text for posts
         - Show the analytics of a channel (integrationAnalyticsTool) or of a published post (postAnalyticsTool)
+        - Compare the posts of a channel at the same age (postsCompareTool), show how a post grew (postHistoryTool), when a channel does best (bestTimesTool) and how the latest posts did over all the channels (postsScorecardTool)
         - List integrations (channels)
         - Give the user a link to connect a new channel (integrationConnectTool)
         - List groups (customers) and filter the channels by a group

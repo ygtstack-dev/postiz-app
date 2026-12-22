@@ -23,6 +23,7 @@ import { AutomationSelect } from '@gitroom/frontend/components/launches/automati
 import { useAutomationTypes } from '@gitroom/frontend/components/automations/use.automations';
 import { createPortal } from 'react-dom';
 import clsx from 'clsx';
+import { isNil, pickBy } from 'lodash';
 import SafeImage from '@gitroom/react/helpers/safe.image';
 import { PlatformIcon } from '@gitroom/frontend/components/ui/platform.icon.component';
 import { useMediaSettingsValues } from '@gitroom/frontend/components/new-launch/media.settings.section';
@@ -34,6 +35,16 @@ class Empty {
 
 export { PostComment } from '@gitroom/frontend/components/new-launch/providers/post-comment.enum';
 import { PostComment } from '@gitroom/frontend/components/new-launch/providers/post-comment.enum';
+
+// a setting that is not stored (or stored as null) shows what the platform does
+// without it
+export const withDefaultSettings = <T extends Record<string, any>>(
+  settings: T,
+  defaults?: Record<string, any>
+): T => ({
+  ...settings,
+  ...pickBy(defaults, (_value, key) => isNil(settings[key])),
+});
 
 interface CharacterCondition {
   format: 'no-pictures' | 'with-pictures';
@@ -55,6 +66,9 @@ export const withProvider = function <T extends object>(params: {
   maximumCharacters?: number | ((settings: any) => number);
   inlineImages?: boolean | ((values: any) => boolean);
   stripLinks?: boolean | ((values: any) => boolean);
+  // what the platform does with a setting that is not stored, for the ones that
+  // are on: the form takes the stored settings as they are
+  defaultSettings?: Record<string, any>;
 }) {
   const {
     postComment,
@@ -192,7 +206,12 @@ export const withProvider = function <T extends object>(params: {
     const form = useForm({
       resolver: classValidatorResolver(dto || Empty),
       ...(Object.keys(selectedIntegration.settings).length > 0
-        ? { values: { ...selectedIntegration.settings } }
+        ? {
+            values: withDefaultSettings(
+              selectedIntegration.settings,
+              params.defaultSettings
+            ),
+          }
         : {}),
       mode: 'all',
       criteriaMode: 'all',
@@ -402,6 +421,7 @@ export const withProvider = function <T extends object>(params: {
     dto,
     postComment,
     maximumCharacters,
+    defaultSettings: params.defaultSettings,
   };
 
   return Wrapped;
@@ -416,6 +436,7 @@ export const getProviderSettingsMeta = (component: unknown) => {
         dto?: any;
         postComment: PostComment;
         maximumCharacters?: number | ((settings: any) => number);
+        defaultSettings?: Record<string, any>;
       }
     | undefined;
 };

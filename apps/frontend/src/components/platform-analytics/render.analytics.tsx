@@ -140,43 +140,45 @@ export const RenderAnalytics: FC<{
     return <Skeleton />;
   }
 
-  if (!metrics.length) {
-    return <EmptyState onRefresh={reconnect(integration as any)} />;
-  }
-
   return (
     <div className="flex flex-col gap-[16px] min-w-0">
-      <div
-        className={clsx(
-          'grid gap-[1px] rounded-[12px] overflow-hidden border border-newTableBorder bg-newTableBorder mobile:grid-cols-2',
-          [
-            '',
-            'grid-cols-1',
-            'grid-cols-2',
-            'grid-cols-3',
-            'grid-cols-4',
-            'grid-cols-5',
-          ][tiles.length]
-        )}
-      >
-        {tiles.map((metric, index) => (
-          <MetricTile
-            key={metric.label}
-            className={clsx(
-              index >= MAX_MOBILE_TILES && 'mobile:hidden',
-              // an odd last tile on phones takes the whole row
-              index === Math.min(tiles.length, MAX_MOBILE_TILES) - 1 &&
-                index % 2 === 0 &&
-                'mobile:col-span-2'
-            )}
-            metric={metric}
-            selected={chartMetric?.label === metric.label}
-            onClick={
-              isSeries(metric) ? () => setSelected(metric.label) : undefined
-            }
-          />
-        ))}
-      </div>
+      {!metrics.length && (
+        <EmptyState onRefresh={reconnect(integration as any)} />
+      )}
+
+      {!!metrics.length && (
+        <div
+          className={clsx(
+            'grid gap-[1px] rounded-[12px] overflow-hidden border border-newTableBorder bg-newTableBorder mobile:grid-cols-2',
+            [
+              '',
+              'grid-cols-1',
+              'grid-cols-2',
+              'grid-cols-3',
+              'grid-cols-4',
+              'grid-cols-5',
+            ][tiles.length]
+          )}
+        >
+          {tiles.map((metric, index) => (
+            <MetricTile
+              key={metric.label}
+              className={clsx(
+                index >= MAX_MOBILE_TILES && 'mobile:hidden',
+                // an odd last tile on phones takes the whole row
+                index === Math.min(tiles.length, MAX_MOBILE_TILES) - 1 &&
+                  index % 2 === 0 &&
+                  'mobile:col-span-2'
+              )}
+              metric={metric}
+              selected={chartMetric?.label === metric.label}
+              onClick={
+                isSeries(metric) ? () => setSelected(metric.label) : undefined
+              }
+            />
+          ))}
+        </div>
+      )}
 
       {chartMetric && (
         <div className="p-[16px] bg-newTableHeader border border-newTableBorder rounded-[12px]">

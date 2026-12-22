@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { OAuth2Client } from 'google-auth-library';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import { plainToInstance } from 'class-transformer';
@@ -19,10 +20,15 @@ const UPLOAD_URL = 'https://upload.youtube.test/session/1';
 const mockGoogle = (
   overrides: {
     probe?: () => Response;
-    playlistItems?: () => Response;
-    playlistInsert?: () => Response;
+    uploaded?: () => string;
+    playlistItems?: (url: string) => Response;
+    playlistInsert?: (body: any) => Response;
     captionsList?: () => Response;
     captionsInsert?: () => Response;
+    videos?: (url: string) => Response;
+    videoUpdate?: (body: any) => Response;
+    comments?: () => Response;
+    commentInsert?: (body: any) => Response;
     media?: { url: string; size: number };
   } = {}
 ) => {
@@ -58,7 +64,10 @@ const mockGoogle = (
           ? overrides.probe()
           : new Response(null, { status: 308 });
       }
-      return new Response(JSON.stringify({ id: 'video-1' }), { status: 200 });
+      return new Response(
+        JSON.stringify({ id: overrides.uploaded?.() || 'video-1' }),
+        { status: 200 }
+      );
     }
 
     if (
@@ -66,7 +75,7 @@ const mockGoogle = (
       method === 'GET'
     ) {
       return overrides.playlistItems
-        ? overrides.playlistItems()
+        ? overrides.playlistItems(url)
         : new Response(JSON.stringify({ items: [] }), { status: 200 });
     }
 
@@ -75,7 +84,7 @@ const mockGoogle = (
       method === 'POST'
     ) {
       return overrides.playlistInsert
-        ? overrides.playlistInsert()
+        ? overrides.playlistInsert(JSON.parse(init.body))
         : new Response(JSON.stringify({ id: 'item-1' }), { status: 200 });
     }
 
@@ -95,6 +104,34 @@ const mockGoogle = (
       return overrides.captionsInsert
         ? overrides.captionsInsert()
         : new Response(JSON.stringify({ id: 'caption-1' }), { status: 200 });
+    }
+
+    if (url.startsWith('https://www.googleapis.com/youtube/v3/videos')) {
+      const answer =
+        method === 'PUT'
+          ? overrides.videoUpdate &&
+            (() => overrides.videoUpdate!(JSON.parse(init.body)))
+          : overrides.videos;
+      if (answer) {
+        return answer(url);
+      }
+    }
+
+    if (
+      url.startsWith('https://www.googleapis.com/youtube/v3/commentThreads')
+    ) {
+      const answer =
+        method === 'POST'
+          ? overrides.commentInsert &&
+            (() => overrides.commentInsert!(JSON.parse(init.body)))
+          : overrides.comments;
+      if (answer) {
+        return answer();
+      }
+      return new Response(
+        JSON.stringify(method === 'POST' ? { id: 'comment-1' } : { items: [] }),
+        { status: 200 }
+      );
     }
 
     throw new Error(`Unexpected request ${method} ${url}`);
@@ -365,9 +402,28 @@ describe('YoutubeProvider', () => {
 
       const [result] = await publish({ playlistId: 'PL123' });
 
-      expect(inserts(calls)).toHaveLength(1);
+      expect(inserts(calls)).toHaveLength(2);
+      expect(result.note).toContain('the playlist');
       expect(result.status).toBe('success');
       expect(result.releaseURL).toBe('https://www.youtube.com/watch?v=video-1');
+    });
+
+    it('adds the video once when YouTube takes it and answers with an error', async () => {
+      const items: any[] = [];
+      mockGoogle({
+        playlistItems: () => new Response(JSON.stringify({ items })),
+        playlistInsert: (body) => {
+          items.push(body);
+          return new Response('{"error":{"message":"backend"}}', {
+            status: 500,
+          });
+        },
+      });
+
+      const [result] = await publish({ playlistId: 'PL123' });
+
+      expect(items).toHaveLength(1);
+      expect(result.note).toBeUndefined();
     });
 
     it('adds the video without its place when the playlist sorts itself', async () => {
@@ -716,6 +772,48 @@ describe('YoutubeProvider', () => {
       });
     });
 
+    it.each([
+      ['', 'standard', undefined],
+      [
+        ', but not for its automatic one',
+        'asr',
+        expect.stringContaining('the captions'),
+      ],
+    ])(
+      'leaves no note when YouTube kept the track and answered with an error%s',
+      async (_name, trackKind, note) => {
+        const answers = [
+          new Response('{"error":{"message":"backend"}}', { status: 500 }),
+          new Response(
+            JSON.stringify({
+              error: { code: 409, errors: [{ reason: 'captionExists' }] },
+            }),
+            { status: 409 }
+          ),
+        ];
+        mockGoogle({
+          captionsInsert: () => answers.shift()!,
+          captionsList: () =>
+            new Response(
+              JSON.stringify({
+                items:
+                  answers.length < 2
+                    ? [{ snippet: { language: 'tr', trackKind } }]
+                    : [],
+              })
+            ),
+        });
+
+        const [result] = await publish({
+          captions: SRT,
+          captions_language: 'tr',
+        });
+
+        expect(answers).toHaveLength(0);
+        expect(result.note).toEqual(note);
+      }
+    );
+
     it('leaves no note when YouTube took the captions', async () => {
       mockGoogle();
 
@@ -821,6 +919,603 @@ describe('YoutubeProvider', () => {
       expect(errors.map((e) => e.property)).toContain('captions');
     });
   });
+
+  describe('the link to the next video', () => {
+    const json = (body: any, status = 200) =>
+      new Response(JSON.stringify(body), { status });
+    const item = (
+      videoId: string,
+      videoPublishedAt?: string,
+      privacyStatus = 'public',
+      videoOwnerChannelId = 'channel-1'
+    ) => ({
+      snippet: { videoOwnerChannelId },
+      contentDetails: {
+        videoId,
+        ...(videoPublishedAt ? { videoPublishedAt } : {}),
+      },
+      status: { privacyStatus },
+    });
+    // the new video first, then the one before it
+    const NEW = {
+      publishedAt: '2026-12-19T17:00:00Z',
+      privacyStatus: 'public',
+    };
+    const previous =
+      (
+        snippet: Record<string, any> = {},
+        { publishedAt, privacyStatus } = NEW
+      ) =>
+      (url: string) =>
+        new URL(url).searchParams.get('id') === 'video-1'
+          ? json({
+              items: [
+                {
+                  snippet: { publishedAt, channelId: 'channel-1' },
+                  status: { privacyStatus },
+                },
+              ],
+            })
+          : json({
+              items: [
+                {
+                  id: new URL(url).searchParams.get('id'),
+                  snippet: {
+                    title: 'Episode 11',
+                    description: 'What happened before',
+                    categoryId: '24',
+                    tags: ['show', 'episode'],
+                    defaultLanguage: 'tr',
+                    defaultAudioLanguage: 'tr',
+                    channelTitle: 'not a field of an update',
+                    ...snippet,
+                  },
+                },
+              ],
+            });
+    // the playlist is asked for this video first, then for its videos
+    const playlist = (items: any[]) => {
+      let asked = 0;
+      return () => json({ items: asked++ ? items : [] });
+    };
+    const updates = (calls: Call[]) =>
+      calls
+        .filter(
+          ({ url, method }) => method === 'PUT' && url.includes('/v3/videos')
+        )
+        .map(({ body }) => JSON.parse(body));
+    const settings = {
+      playlistId: 'playlist-1',
+      next_video_label: 'Sonraki bölüm',
+      defaultAudioLanguage: 'tr',
+    };
+    const videos = [
+      item('episode-10', '2026-12-05T17:00:00Z'),
+      item('episode-11', '2026-12-12T17:00:00Z'),
+      item('behind-the-scenes', '2026-12-15T17:00:00Z', 'unlisted'),
+      item('removed'),
+      item('video-1', '2026-12-19T17:00:00Z'),
+    ];
+
+    it('is added to the description of the video published before it', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous(),
+        videoUpdate: () => json({}),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(updates(calls)).toEqual([
+        {
+          id: 'episode-11',
+          snippet: {
+            title: 'Episode 11',
+            description:
+              'What happened before\n\nSonraki bölüm: https://youtu.be/video-1',
+            categoryId: '24',
+            tags: ['show', 'episode'],
+            defaultLanguage: 'tr',
+            defaultAudioLanguage: 'tr',
+          },
+        },
+      ]);
+      expect(response).toMatchObject({ status: 'success', note: undefined });
+    });
+
+    it('is added once', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous({
+          description: 'Before\n\nSonraki bölüm: https://youtu.be/video-1',
+        }),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(updates(calls)).toEqual([]);
+      expect(response.note).toBeUndefined();
+    });
+
+    it('takes the place of the link to a video that is gone', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous({
+          description:
+            'Before\n\nSonraki bölüm: https://youtu.be/removed\n#episode',
+        }),
+        videoUpdate: () => json({}),
+      });
+
+      await publish(settings);
+
+      expect(updates(calls)[0].snippet.description).toBe(
+        'Before\n\nSonraki bölüm: https://youtu.be/video-1\n#episode'
+      );
+    });
+
+    it('stays the same when the video is finished twice', async () => {
+      let description = 'Before';
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: (url) => previous({ description })(url),
+        videoUpdate: (body) => {
+          description = body.snippet.description;
+          return json({});
+        },
+      });
+
+      await publish(settings);
+      await publish(settings);
+
+      expect(updates(calls)).toHaveLength(1);
+    });
+
+    it('goes the right way when the later of two episodes is ready first', async () => {
+      const published: Record<string, string> = {
+        'episode-4': '2026-12-12T17:00:00Z',
+        'episode-5': '2026-12-19T17:05:00Z',
+        'episode-6': '2026-12-19T17:06:00Z',
+      };
+      const descriptions: Record<string, string> = {};
+      const list = ['episode-4'];
+      const uploads = ['episode-5', 'episode-6'];
+      mockGoogle({
+        uploaded: () => uploads.shift()!,
+        playlistItems: (url) => {
+          const only = new URL(url).searchParams.get('videoId');
+          return json({
+            items: list
+              .filter((id) => !only || id === only)
+              .map((id) => item(id, published[id])),
+          });
+        },
+        playlistInsert: (body) => {
+          list.push(body.snippet.resourceId.videoId);
+          return json({});
+        },
+        videos: (url) => {
+          const id = new URL(url).searchParams.get('id')!;
+          return json({
+            items: [
+              {
+                snippet: {
+                  title: id,
+                  description: descriptions[id] || '',
+                  channelId: 'channel-1',
+                  publishedAt: published[id],
+                },
+                status: { privacyStatus: 'public' },
+                processingDetails: { processingStatus: 'succeeded' },
+              },
+            ],
+          });
+        },
+        videoUpdate: (body) => {
+          descriptions[body.id] = body.snippet.description;
+          return json({});
+        },
+      });
+      const provider = new YoutubeProvider();
+      const upload = async () => {
+        const [{ pendingData }] = await provider.postPending(
+          'channel-1',
+          'token',
+          [
+            {
+              id: 'post-1',
+              message: '',
+              settings: { title: 'Episode', type: 'public', ...settings },
+              media: [{ type: 'video', path: videoPath }],
+            },
+          ] as any,
+          {} as any
+        );
+        const waiting: any = await provider.finalizePost(
+          'token',
+          pendingData,
+          {} as any
+        );
+        expect(waiting.status).toBe('pending');
+        return waiting.pendingData;
+      };
+      const [fifth, sixth] = [await upload(), await upload()];
+
+      await provider.finalizePost('token', sixth, {} as any);
+      await provider.finalizePost('token', fifth, {} as any);
+
+      expect(descriptions).toEqual({
+        'episode-4': 'Sonraki bölüm: https://youtu.be/episode-5',
+        'episode-5': 'Sonraki bölüm: https://youtu.be/episode-6',
+      });
+      expect(list).toEqual(['episode-4', 'episode-5', 'episode-6']);
+    });
+
+    it('is checked only with the playlist its field is shown for', () => {
+      const errors = (settings: Record<string, any>) =>
+        validateSync(
+          plainToInstance(YoutubeSettingsDto, {
+            title: 'Episode',
+            type: 'public',
+            tags: [],
+            ...settings,
+          })
+        ).flatMap((error) => Object.values(error.constraints || {}));
+
+      // the fields that belong to a playlist or to captions are hidden too
+      const hidden = { playlistPosition: 1.5, captions_name: 'a'.repeat(160) };
+      expect(errors(hidden)).toEqual([]);
+      expect(
+        errors({
+          ...hidden,
+          playlistId: 'playlist-1',
+          captions: '1\n00:00:01,000 --> 00:00:02,000\nMerhaba',
+          captions_language: 'tr',
+        })
+      ).toHaveLength(2);
+
+      const next_video_label = 'Sonraki bölüm >';
+      expect(errors({ next_video_label, playlistId: 'playlist-1' })).toEqual([
+        'The text of the link cannot contain <, > or a line break.',
+      ]);
+      expect(errors({ next_video_label })).toEqual([]);
+      expect(errors(settings)).toEqual([]);
+    });
+
+    it('is a note on the post when YouTube does not list the video', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: () => json({ items: [] }),
+      });
+      const provider = new YoutubeProvider();
+      const done: any = await provider.finalizePost(
+        'token',
+        {
+          videoId: 'video-1',
+          playlistId: 'playlist-1',
+          nextVideoLabel: 'Next',
+          audioLanguage: 'tr',
+        } as any,
+        {} as any
+      );
+
+      expect(done.status).toBe('completed');
+      expect(done.note).toContain('the link on the previous video');
+      expect(updates(calls)).toEqual([]);
+    });
+
+    it.each([
+      [
+        'a video that came out after it',
+        item('episode-13', '2026-12-19T17:00:30Z'),
+      ],
+      [
+        'a video of another channel',
+        item('guest', '2026-12-18T17:00:00Z', 'public', 'channel-2'),
+      ],
+    ])('passes over %s', async (_case, other) => {
+      const calls = mockGoogle({
+        playlistItems: playlist([...videos, other]),
+        videos: previous(),
+        videoUpdate: () => json({}),
+      });
+
+      await publish(settings);
+
+      expect(updates(calls).map(({ id }) => id)).toEqual(['episode-11']);
+    });
+
+    it('is not added when YouTube did not make the video public', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous({}, { ...NEW, privacyStatus: 'private' }),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(updates(calls)).toEqual([]);
+      expect(response.note).toBeUndefined();
+    });
+
+    it.each([
+      ['without its text', { next_video_label: '' }],
+      ['of a video that is not public', { type: 'unlisted' }],
+      ['without a playlist', { playlistId: undefined }],
+    ])('is not looked for %s', async (_case, change) => {
+      const calls = mockGoogle({ playlistItems: playlist(videos) });
+
+      await publish({ ...settings, ...change } as any);
+
+      expect(
+        calls.filter(({ url }) =>
+          url.startsWith('https://www.googleapis.com/youtube/v3/videos')
+        )
+      ).toEqual([]);
+    });
+
+    it('is not added to the first video of a playlist', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist([videos[3]]),
+        videos: previous(),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(updates(calls)).toEqual([]);
+      expect(response.note).toBeUndefined();
+    });
+
+    it('keeps the post and says so when the description is full', async () => {
+      const calls = mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous({ description: 'x'.repeat(4990) }),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(updates(calls)).toEqual([]);
+      expect(response).toMatchObject({ status: 'success', postId: 'video-1' });
+      expect(response.note).toContain('the link on the previous video');
+    });
+
+    it('takes the spoken language of the new video, or changes nothing', async () => {
+      const without = { videos: previous({ defaultAudioLanguage: undefined }) };
+      const known = mockGoogle({
+        playlistItems: playlist(videos),
+        videoUpdate: () => json({}),
+        ...without,
+      });
+      await publish(settings);
+      expect(updates(known)[0].snippet.defaultAudioLanguage).toBe('tr');
+
+      const unknown = mockGoogle({
+        playlistItems: playlist(videos),
+        ...without,
+      });
+      const [response] = await publish({
+        ...settings,
+        defaultAudioLanguage: '',
+      });
+      expect(updates(unknown)).toEqual([]);
+      expect(response.note).toContain('the link on the previous video');
+    });
+
+    it('keeps the post when YouTube refuses the update', async () => {
+      mockGoogle({
+        playlistItems: playlist(videos),
+        videos: previous(),
+        videoUpdate: () => json({ error: { message: 'forbidden' } }, 403),
+      });
+
+      const [response] = await publish(settings);
+
+      expect(response).toMatchObject({ status: 'success', postId: 'video-1' });
+      expect(response.note).toContain('the link on the previous video');
+    });
+  });
+
+  describe('the first comment', () => {
+    const json = (body: any, status = 200) =>
+      new Response(JSON.stringify(body), { status });
+    const processed = () =>
+      json({
+        items: [{ processingDetails: { processingStatus: 'succeeded' } }],
+      });
+    const inserts = (calls: Call[]) =>
+      calls
+        .filter(
+          ({ url, method }) =>
+            method === 'POST' && url.includes('/v3/commentThreads')
+        )
+        .map(({ body }) => JSON.parse(body));
+
+    it('is written under the video once it was processed', async () => {
+      const calls = mockGoogle({ videos: processed });
+      const provider = new YoutubeProvider();
+      const [response] = await provider.postPending(
+        'channel-1',
+        'token',
+        [
+          {
+            id: 'post-1',
+            message: '',
+            settings: {
+              title: 'Episode',
+              type: 'public',
+              first_comment: 'Who was right?',
+            },
+            media: [{ type: 'video', path: videoPath }],
+          },
+        ] as any,
+        {} as any
+      );
+
+      // the upload is done, the comment waits for the processing
+      const uploaded: any = await provider.finalizePost(
+        'token',
+        response.pendingData,
+        {} as any
+      );
+      expect(uploaded.status).toBe('pending');
+      expect(inserts(calls)).toEqual([]);
+
+      const checked: any = await provider.checkPostStatus(
+        'token',
+        uploaded.pendingData,
+        {} as any
+      );
+      expect(checked.status).toBe('ready');
+      const done = await provider.finalizePost(
+        'token',
+        checked.pendingData,
+        {} as any
+      );
+
+      expect(done).toMatchObject({ status: 'completed', postId: 'video-1' });
+      expect(inserts(calls)).toEqual([
+        {
+          snippet: {
+            videoId: 'video-1',
+            topLevelComment: { snippet: { textOriginal: 'Who was right?' } },
+          },
+        },
+      ]);
+    });
+
+    it('is not written a second time', async () => {
+      const calls = mockGoogle({
+        videos: processed,
+        comments: () =>
+          json({
+            items: [
+              {
+                snippet: {
+                  topLevelComment: {
+                    snippet: { textOriginal: 'Who was right?' },
+                  },
+                },
+              },
+            ],
+          }),
+      });
+
+      await publish({ first_comment: 'Who was right?' });
+
+      expect(inserts(calls)).toEqual([]);
+    });
+
+    it('is written once when YouTube takes it and answers with an error', async () => {
+      // YouTube gives the line ends back in its own way
+      const written: string[] = [];
+      const calls = mockGoogle({
+        videos: processed,
+        comments: () =>
+          json({
+            items: written.map((textOriginal) => ({
+              snippet: { topLevelComment: { snippet: { textOriginal } } },
+            })),
+          }),
+        commentInsert: (body) => {
+          written.push(
+            body.snippet.topLevelComment.snippet.textOriginal.replace(
+              /\r\n/g,
+              '\n'
+            )
+          );
+          return json({ error: { message: 'backend' } }, 500);
+        },
+      });
+
+      const [response] = await publish({
+        first_comment: 'Who was right?\r\nTell us.',
+      });
+      await publish({ first_comment: 'Who was right?\r\nTell us.' });
+
+      expect(inserts(calls)).toHaveLength(1);
+      expect(response.note).toBeUndefined();
+    });
+
+    it('is looked for once more after the second error', async () => {
+      let tries = 0;
+      const calls = mockGoogle({
+        videos: processed,
+        comments: () =>
+          json({
+            items:
+              tries < 2
+                ? []
+                : [
+                    {
+                      snippet: {
+                        topLevelComment: {
+                          snippet: { textOriginal: 'Who was right?' },
+                        },
+                      },
+                    },
+                  ],
+          }),
+        commentInsert: () => {
+          tries++;
+          return json({ error: { message: 'backend' } }, 500);
+        },
+      });
+
+      const [response] = await publish({ first_comment: 'Who was right?' });
+
+      expect(inserts(calls)).toHaveLength(2);
+      expect(response.note).toBeUndefined();
+    });
+
+    it('is tried once more when YouTube did not take it', async () => {
+      let tries = 0;
+      const calls = mockGoogle({
+        videos: processed,
+        commentInsert: () =>
+          tries++ ? json({}) : json({ error: { message: 'backend' } }, 500),
+      });
+
+      const [response] = await publish({ first_comment: 'Who was right?' });
+
+      expect(inserts(calls)).toHaveLength(2);
+      expect(response.note).toBeUndefined();
+    });
+
+    it('keeps the post and says so when YouTube refuses it', async () => {
+      mockGoogle({
+        videos: processed,
+        commentInsert: () => json({ error: { message: 'forbidden' } }, 403),
+      });
+
+      const [response] = await publish({ first_comment: 'Who was right?' });
+
+      expect(response).toMatchObject({ status: 'success', postId: 'video-1' });
+      expect(response.note).toContain('the first comment');
+    });
+
+    it('is refused with a video that takes no comments', () => {
+      const errors = (settings: Record<string, any>) =>
+        validateSync(
+          plainToInstance(YoutubeSettingsDto, {
+            title: 'Episode',
+            type: 'public',
+            tags: [],
+            ...settings,
+          })
+        ).map((error) => error.property);
+
+      expect(errors({ first_comment: 'Hello' })).toEqual([]);
+      expect(errors({ first_comment: 'x'.repeat(2001) })).toEqual([
+        'first_comment',
+      ]);
+      expect(
+        errors({ first_comment: 'Hello', selfDeclaredMadeForKids: 'yes' })
+      ).toEqual(['first_comment']);
+      expect(errors({ first_comment: 'Hello', type: 'private' })).toEqual([
+        'first_comment',
+      ]);
+      expect(errors({ first_comment: '', type: 'private' })).toEqual([]);
+    });
+  });
 });
 
 describe('YoutubeProvider post analytics', () => {
@@ -843,11 +1538,15 @@ describe('YoutubeProvider post analytics', () => {
       rows: [[900, 12, 48, 37.5, 720, 6]],
     },
     elapsedVideoTimeRatio: {
-      headers: ['elapsedVideoTimeRatio', 'audienceWatchRatio'],
+      headers: [
+        'elapsedVideoTimeRatio',
+        'audienceWatchRatio',
+        'relativeRetentionPerformance',
+      ],
       rows: [
-        [0.01, 1.2],
-        [0.5, 0.6],
-        [1, 0.3],
+        [0.01, 1.2, 0.7],
+        [0.5, 0.6, 0.6],
+        [1, 0.3, 0.5],
       ],
     },
     subscribedStatus: {
@@ -868,7 +1567,8 @@ describe('YoutubeProvider post analytics', () => {
           rows: report.rows,
         },
       };
-    }
+    },
+    duration = 'PT1M'
   ) => {
     const { google } = jest.requireActual('googleapis');
     const reports = jest.fn(async (params: any) => query(params));
@@ -879,6 +1579,7 @@ describe('YoutubeProvider post analytics', () => {
             items: [
               {
                 snippet: { publishedAt: PUBLISHED },
+                contentDetails: { duration },
                 statistics: {
                   viewCount: '1200',
                   likeCount: '40',
@@ -963,6 +1664,8 @@ describe('YoutubeProvider post analytics', () => {
       average_view_percentage: '37.5',
       watch_time_minutes: '720',
       subscribers_gained: '6',
+      retention_30s: '0.6',
+      relative_retention: '0.6',
     });
     expect(byKey(metrics, 'average_view_percentage').average).toBe(true);
   });
@@ -977,7 +1680,7 @@ describe('YoutubeProvider post analytics', () => {
         ([params]) => params.dimensions === 'elapsedVideoTimeRatio'
       )?.[0]
     ).toMatchObject({
-      metrics: 'audienceWatchRatio',
+      metrics: 'audienceWatchRatio,relativeRetentionPerformance',
       filters: 'video==video-1',
     });
     expect(retention.curve).toEqual([
@@ -986,6 +1689,373 @@ describe('YoutubeProvider post analytics', () => {
       { position: 1, value: 0.3 },
     ]);
     expect(retention.data).toEqual([]);
+    expect(retention.curveSeconds).toBe(60);
+  });
+
+  it('marks the numbers YouTube Analytics has days later', async () => {
+    mockYoutube();
+
+    const metrics = await load();
+
+    expect(
+      metrics.filter((metric) => !metric.delayed).map((metric) => metric.key)
+    ).toEqual(['views', 'likes', 'comments', 'favorites']);
+  });
+
+  describe('of the first days', () => {
+    const FILE = 'https://youtubereporting.googleapis.com/v1/media/file-';
+    const json = (body: any, status = 200) =>
+      new Response(JSON.stringify(body), { status });
+    const report = (day: number, change: Record<string, any> = {}) => ({
+      id: `report-${day}`,
+      // midnight in California
+      startTime: `2026-12-0${day}T08:00:00Z`,
+      createTime: `2026-12-0${day + 2}T10:00:00Z`,
+      downloadUrl: `${FILE}${day}`,
+      ...change,
+    });
+    const file = (...rows: string[]) =>
+      [
+        'date,channel_id,video_id,video_thumbnail_impressions,video_thumbnail_impressions_ctr',
+        ...rows,
+      ].join('\n') + '\n';
+
+    // a list of what the Reporting API was asked for
+    const mockReporting = (
+      options: {
+        jobs?: any[];
+        reports?: any[];
+        files?: Record<string, string>;
+        status?: number;
+      } = {}
+    ) => {
+      const calls: string[] = [];
+      global.fetch = jest.fn(async (input: any, init: any = {}) => {
+        const url = String(input);
+        calls.push(`${init.method || 'GET'} ${url}`);
+        if (options.status) {
+          return json({ error: { message: 'disabled' } }, options.status);
+        }
+        if (url === 'https://youtubereporting.googleapis.com/v1/jobs') {
+          return init.method === 'POST'
+            ? json({ id: 'job-new' })
+            : json({ jobs: options.jobs });
+        }
+        if (url.includes('/v1/jobs/job-1/reports')) {
+          const query = new URL(url).searchParams;
+          return json({
+            reports: options.reports!.filter(
+              ({ startTime }) =>
+                new Date(startTime) >=
+                  new Date(query.get('startTimeAtOrAfter')!) &&
+                new Date(startTime) < new Date(query.get('startTimeBefore')!)
+            ),
+          });
+        }
+        return new Response(options.files![url.replace(FILE, '')]);
+      }) as any;
+      return calls;
+    };
+    const originalFetch = global.fetch;
+
+    const late = (postId = 'video-1', internalId = 'channel-1') =>
+      new YoutubeProvider().delayedPostAnalytics(
+        'token',
+        postId,
+        new Date(PUBLISHED),
+        new Date('2026-12-02T10:00:00Z'),
+        { internalId } as any
+      );
+    const totals = (metrics: any[]) =>
+      Object.fromEntries(
+        metrics
+          .filter((metric) => !metric.curve)
+          .map((metric) => [metric.key, metric.data[0].total])
+      );
+    const job = { id: 'job-1', reportTypeId: 'channel_reach_basic_a1' };
+
+    afterEach(() => {
+      global.fetch = originalFetch;
+      (ioRedis as any).data.clear();
+    });
+
+    it('asks for the whole days of California the period touches', async () => {
+      const reports = mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file(),
+          2: file(),
+        },
+      });
+
+      const { metrics, missing } = await late();
+
+      expect(missing).toBe(false);
+      expect(
+        reports.mock.calls.map(([params]) => [params.startDate, params.endDate])
+      ).toEqual([
+        ['2026-12-01', '2026-12-02'],
+        ['2026-12-01', '2026-12-02'],
+      ]);
+      expect(metrics.map((metric) => metric.key)).toEqual([
+        'engaged_views',
+        'shares',
+        'average_watch_time_seconds',
+        'average_view_percentage',
+        'watch_time_minutes',
+        'subscribers_gained',
+        'audience_retention',
+        'retention_30s',
+        'relative_retention',
+      ]);
+    });
+
+    it('adds the thumbnail impressions of the days and their click rate', async () => {
+      mockYoutube();
+      const calls = mockReporting({
+        jobs: [{ id: 'other', reportTypeId: 'channel_basic_a3' }, job],
+        reports: [
+          report(1),
+          report(1, {
+            id: 'report-1b',
+            createTime: '2026-12-09T10:00:00Z',
+            downloadUrl: `${FILE}1b`,
+          }),
+          report(2),
+        ],
+        files: {
+          1: file('20261201,channel-1,video-1,1,0.5'),
+          '1b': file(
+            '20261201,channel-1,video-1,1000,0.05',
+            '20261201,channel-1,video-2,10,0.1'
+          ),
+          2: file('20261202,channel-1,video-1,3000,0.03'),
+        },
+      });
+
+      const { metrics, missing } = await late();
+
+      expect(missing).toBe(false);
+      expect(totals(metrics)).toMatchObject({
+        thumbnail_impressions: '4000',
+        thumbnail_click_rate: '0.035',
+      });
+      // the last file of a day replaces the ones before it
+      expect(calls.filter((call) => call.includes(FILE))).toEqual([
+        `GET ${FILE}1b`,
+        `GET ${FILE}2`,
+      ]);
+
+      // the files have every video, they are not read again for the next one
+      calls.length = 0;
+      expect(totals((await late('video-2')).metrics)).toMatchObject({
+        thumbnail_impressions: '10',
+        thumbnail_click_rate: '0.1',
+      });
+      expect(calls.filter((call) => call.includes(FILE))).toEqual([]);
+    });
+
+    it('reads a click rate given in percent', async () => {
+      mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file(
+            '20261201,channel-1,video-1,1000,0.5',
+            '20261201,channel-1,video-2,1000,4.5'
+          ),
+          2: file(),
+        },
+      });
+
+      expect(totals((await late()).metrics).thumbnail_click_rate).toBe('0.005');
+    });
+
+    it('knows from any file that the click rates are percentages', async () => {
+      mockYoutube();
+      const reporting = (rate: string) => ({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file('20261201,channel-1,video-1,1000,0.8'),
+          2: file(`20261202,channel-1,video-1,1000,${rate}`),
+        },
+      });
+      mockReporting(reporting('4'));
+      expect(totals((await late()).metrics).thumbnail_click_rate).toBe('0.024');
+
+      // another channel had only quiet days
+      mockReporting(reporting('0.6'));
+      const { metrics } = await late('video-1', 'channel-2');
+      expect(totals(metrics).thumbnail_click_rate).toBe('0.007');
+    });
+
+    it('reads the percentages of a small channel', async () => {
+      mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: { 1: file('20261201,channel-1,video-1,80,4.5'), 2: file() },
+      });
+
+      expect(totals((await late()).metrics).thumbnail_click_rate).toBe('0.045');
+    });
+
+    it('waits rather than keep a click rate above 100%', async () => {
+      mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: { 1: file('20261201,channel-1,video-1,4,4.5'), 2: file() },
+      });
+
+      const { metrics, missing } = await late();
+
+      expect(missing).toBe(true);
+      expect(totals(metrics)).not.toHaveProperty('thumbnail_click_rate');
+    });
+
+    it('does not take one odd row for a percentage', async () => {
+      mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file(
+            '20261201,channel-1,video-1,1000,0.05',
+            '20261201,channel-1,video-2,1,2',
+            '20261201,channel-1,video-3,10,1.2'
+          ),
+          2: file(),
+        },
+      });
+
+      expect(totals((await late()).metrics).thumbnail_click_rate).toBe('0.05');
+    });
+
+    it('leaves out a number YouTube has no value for', async () => {
+      mockYoutube((params) => ({
+        data: {
+          columnHeaders: [{ name: 'engagedViews' }, { name: 'shares' }],
+          rows: params.dimensions ? [] : [[900, null]],
+        },
+      }));
+      mockReporting({ status: 403 });
+
+      expect(totals((await late()).metrics)).toEqual({ engaged_views: '900' });
+    });
+
+    it('waits when a file has other columns', async () => {
+      mockYoutube();
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file(),
+          2: 'date,video_id,impressions\n20261202,video-1,5\n',
+        },
+      });
+
+      const { metrics, missing } = await late();
+
+      expect(missing).toBe(true);
+      expect(totals(metrics)).not.toHaveProperty('thumbnail_impressions');
+    });
+
+    it('leaves out the first 30 seconds when the curve has no point near them', async () => {
+      // 90 minutes: the points are 54 seconds apart
+      mockYoutube(undefined, 'PT1H30M');
+      mockReporting({ status: 403 });
+
+      const keys = Object.keys(totals((await late()).metrics));
+
+      expect(keys).not.toContain('retention_30s');
+      expect(keys).toContain('relative_retention');
+    });
+
+    it('gives no comparison with similar videos when YouTube has none', async () => {
+      mockYoutube((params) => ({
+        data: {
+          columnHeaders: reportRows.elapsedVideoTimeRatio.headers.map(
+            (name) => ({ name })
+          ),
+          rows: params.dimensions
+            ? reportRows.elapsedVideoTimeRatio.rows.map(([at, watched]) => [
+                at,
+                watched,
+                null,
+              ])
+            : [],
+        },
+      }));
+      mockReporting({ status: 403 });
+
+      const keys = Object.keys(totals((await late()).metrics));
+
+      expect(keys).not.toContain('relative_retention');
+      expect(keys).toContain('retention_30s');
+    });
+
+    it.each([
+      ['the first time', {}],
+      [
+        'when its job is over',
+        { jobs: [{ ...job, expireTime: '2026-11-01T00:00:00Z' }] },
+      ],
+    ])(
+      'asks YouTube for the files %s and waits for them',
+      async (_case, jobs) => {
+        mockYoutube();
+        const calls = mockReporting(jobs);
+
+        const { metrics, missing } = await late();
+
+        expect(missing).toBe(true);
+        expect(calls[1]).toBe(
+          'POST https://youtubereporting.googleapis.com/v1/jobs'
+        );
+        expect(totals(metrics)).not.toHaveProperty('thumbnail_impressions');
+        expect(totals(metrics)).toHaveProperty('watch_time_minutes');
+      }
+    );
+
+    it.each([
+      [
+        'a day has no file yet',
+        {
+          jobs: [job],
+          reports: [report(1)],
+          files: { 1: file('20261201,channel-1,video-1,5,0.1') },
+        },
+      ],
+      ['the Reporting API is off', { status: 403 }],
+    ])('gives no impressions and waits while %s', async (_case, options) => {
+      mockYoutube();
+      mockReporting(options as any);
+
+      const { metrics, missing } = await late();
+
+      expect(missing).toBe(true);
+      expect(totals(metrics)).not.toHaveProperty('thumbnail_impressions');
+      expect(totals(metrics)).toHaveProperty('watch_time_minutes');
+    });
+
+    it('waits when YouTube Analytics has nothing yet', async () => {
+      mockYoutube(() => ({ data: { columnHeaders: [], rows: [] } }));
+      mockReporting({
+        jobs: [job],
+        reports: [report(1), report(2)],
+        files: {
+          1: file(),
+          2: file(),
+        },
+      });
+
+      expect(await late()).toEqual({ metrics: [], missing: true });
+    });
   });
 
   it('splits the views between subscribers and other viewers', async () => {

@@ -38,6 +38,14 @@ export interface IAuthenticator {
     fromDate: number,
     integration?: Integration
   ): Promise<AnalyticsData[]>;
+  delayedAnalyticsHours?: number; // How long after a period delayedPostAnalytics has its numbers
+  delayedPostAnalytics?(
+    accessToken: string,
+    postId: string,
+    from: Date,
+    to: Date,
+    integration: Integration
+  ): Promise<{ metrics: AnalyticsData[]; missing: boolean }>; // The metrics postAnalytics marks as `delayed` and others the platform only has days later, for the days between two dates; missing when some of them are still to come
   resolveReleaseId?(
     accessToken: string,
     releaseId: string,
@@ -119,6 +127,8 @@ export interface AnalyticsData {
   total?: string; // The period value, set by the analytics service from data and aggregation
   previous?: { total: string; from: string; to: string }; // The same metric over the previous period of the same length, when the provider loads it
   curve?: Array<{ position: number; value: number }>; // Values along a video, position 0-1 of its length (audience retention): drawn as a line, data stays empty
+  curveSeconds?: number; // Length of the video, so a position of the curve can be shown as a time
+  delayed?: boolean; // The platform is days behind with it, the value of a new post is not final
 }
 
 

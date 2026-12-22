@@ -2,6 +2,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media/media.repository';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { MediaCleanupDto } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
 
 const mockStorage = {
@@ -21,19 +22,30 @@ jest.mock('@gitroom/nestjs-libraries/upload/custom.upload.validation', () => ({
   getMaxSize: () => 0,
   uploadStreamToStorage: jest.fn(),
 }));
-// the lock of the media cleanup, with SET NX the way Redis answers it
-const mockRedis = new Map<string, string>();
+// the lock of the media cleanup, with SET EX NX the way Redis answers it and
+// the script that deletes a lock only for its holder
+const mockRedis = new Map<string, { value: string; until: number }>();
+const mockEval = jest.fn((script: string, keys: number) => !!script && !!keys);
 jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
   ioRedis: {
     set: async (key: string, value: string, ...options: unknown[]) => {
-      if (options.includes('NX') && mockRedis.has(key)) {
+      const held = mockRedis.get(key);
+      if (options.includes('NX') && held && held.until > Date.now()) {
         return null;
       }
-      mockRedis.set(key, value);
+      const seconds = options[options.indexOf('EX') + 1];
+      mockRedis.set(key, {
+        value,
+        until: options.includes('EX')
+          ? Date.now() + Number(seconds) * 1000
+          : Infinity,
+      });
       return 'OK';
     },
-    get: async (key: string) => mockRedis.get(key) ?? null,
-    del: async (key: string) => Number(mockRedis.delete(key)),
+    eval: async (script: string, keys: number, key: string, value: string) =>
+      mockEval(script, keys) && mockRedis.get(key)?.value === value
+        ? Number(mockRedis.delete(key))
+        : 0,
   },
 }));
 jest.mock('@gitroom/helpers/utils/timer', () => ({
@@ -714,6 +726,158 @@ describe('MediaService published media cleanup', () => {
     expect(deleted()).toEqual([]);
   });
 
+  // the clock jumps ahead, as when a query of the holder takes that long
+  const later = (seconds: number) => {
+    const now = Date.now.bind(Date);
+    return jest
+      .spyOn(Date, 'now')
+      .mockImplementation(() => now() + seconds * 1000);
+  };
+
+  it('does not delete with an answer older than its lock', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    const read = db.post.findMany.getMockImplementation()!;
+    let clock: jest.SpyInstance | undefined;
+    db.post.findMany.mockImplementation(async (query: any) => {
+      const found = await read(query);
+      if (!query.take && !clock) {
+        clock = later(31);
+        // a save that no longer has to wait
+        await service.holdMediaCleanup('org-a', async () => {
+          db.post.rows.push(post({ state: 'QUEUE', image: uses(episode) }));
+        });
+      }
+      return found;
+    });
+
+    await service.cleanupPublishedMedia();
+    clock!.mockRestore();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
+  });
+
+  it('goes on once the lock of a save that died has ended', async () => {
+    const episode = media('episode');
+    const { service, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    service.holdMediaCleanup('org-a', () => new Promise(() => undefined));
+    await ticks();
+
+    const clock = later(31);
+    await service.cleanupPublishedMedia();
+    clock.mockRestore();
+
+    expect(deleted()).toEqual(['episode']);
+  });
+
+  it('leaves the lock of the next holder when its own has ended', async () => {
+    const { service } = setup({ media: [] });
+    let finish!: () => void;
+    const late = service.holdMediaCleanup(
+      'org-a',
+      () => new Promise<void>((resolve) => (finish = resolve))
+    );
+    await ticks();
+    const clock = later(31);
+    service.holdMediaCleanup('org-a', () => new Promise(() => undefined));
+    await ticks();
+
+    finish();
+    await late;
+    clock.mockRestore();
+
+    expect(mockRedis.size).toBe(1);
+  });
+
+  it('gives its lock back with a script that compares the holder', async () => {
+    const { service } = setup({ media: [] });
+    mockEval.mockClear();
+
+    await service.holdMediaCleanup('org-a', async () => 'saved');
+
+    expect(mockRedis.size).toBe(0);
+    expect(mockEval).toHaveBeenCalledWith(
+      "return redis.call('get', KEYS[1]) == ARGV[1] and redis.call('del', KEYS[1])",
+      1
+    );
+  });
+
+  it('takes no lock while the cleanup of the organization is off', async () => {
+    const { service } = setup({
+      media: [],
+      cleanups: [cleanup({ enabled: false })],
+    });
+    const lock = jest.spyOn(ioRedis, 'set');
+
+    expect(await service.holdMediaCleanup('org-a', async () => 'saved')).toBe(
+      'saved'
+    );
+    expect(await service.holdMediaCleanup('org-b', async () => 'saved')).toBe(
+      'saved'
+    );
+    expect(lock).not.toHaveBeenCalled();
+    lock.mockRestore();
+  });
+
+  it('counts what a run deleted before it broke off, and runs again', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const files = ['first', 'second', 'third'].map((id) => media(id));
+    mockStorage.fileSize.mockResolvedValue(100);
+    const { service, db, deleted } = setup({
+      media: files,
+      posts: [post({ image: uses(...files) })],
+    });
+    db.media.updateMany
+      .mockImplementationOnce(db.media.updateMany.getMockImplementation()!)
+      .mockRejectedValueOnce(new Error('connection lost'));
+
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual(['first']);
+    expect(db.mediaCleanup.rows[0]).toMatchObject({
+      lastRunAt: null,
+      totalFreedBytes: BigInt(100),
+    });
+
+    await service.cleanupPublishedMedia();
+    expect(deleted()).toEqual(['first', 'second', 'third']);
+    expect(db.mediaCleanup.rows[0]).toMatchObject({
+      lastDeleted: 2,
+      totalFreedBytes: BigInt(300),
+    });
+  });
+
+  it.each(['set', 'eval'])(
+    'does not hold a save when Redis gives no answer to %s',
+    async (command) => {
+      jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      jest
+        .spyOn(ioRedis as any, command)
+        .mockImplementationOnce(() => new Promise(() => undefined));
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      const { service } = setup({});
+
+      const saved = service.holdMediaCleanup('org-a', async () => 'saved');
+      await jest.advanceTimersByTimeAsync(5000);
+      jest.useRealTimers();
+
+      expect(
+        await Promise.race([
+          saved,
+          new Promise((resolve) => setImmediate(() => resolve('waits'))),
+        ])
+      ).toBe('saved');
+    }
+  );
+
   it('lets a save wait until the cleanup removed the file it looks at', async () => {
     const episode = media('episode');
     const { service, db } = setup({
@@ -1016,6 +1180,30 @@ describe('MediaService published media cleanup', () => {
     expect(deleted()).toEqual([]);
   });
 
+  it('finds the files a post names by their id only, by their path only or by a path they share', async () => {
+    const byId = media('by-id');
+    const byPath = media('by-path');
+    const shared = [media('first'), media('second')];
+    shared[1].path = shared[0].path;
+    const sameName = media('same-name', {
+      path: byPath.path.replace('/12/01/', '/11/01/'),
+      createdAt: daysAgo(30),
+    });
+    const { service } = setup({
+      media: [byId, byPath, ...shared, sameName],
+      posts: [
+        post({ image: JSON.stringify([{ id: 'by-id', path: 'elsewhere' }]) }),
+        post({ content: `<p><img src="${byPath.path}?v=1"></p>` }),
+        post({ settings: JSON.stringify({ cover: shared[0].path }) }),
+      ],
+    });
+
+    const { groups } = await service.previewCleanup('org-a');
+
+    expect(groups.published.count).toBe(4);
+    expect(groups.unattached.count).toBe(1);
+  });
+
   it('previews each kind of file, and the unused uploads only when they are cleaned', async () => {
     mockStorage.fileSize.mockResolvedValue(100);
     const published = media('published');
@@ -1126,12 +1314,6 @@ describe('MediaService unfinished uploads', () => {
 });
 
 describe('MediaService.unavailableMedia', () => {
-  const fileSize = mockStorage.fileSize;
-
-  afterEach(() => {
-    mockStorage.fileSize = fileSize;
-  });
-
   it('names the media deleted from the library whose file is gone', async () => {
     const gone = media('gone', { deletedAt: daysAgo(1) });
     const kept = media('kept', { deletedAt: daysAgo(1) });
@@ -1182,9 +1364,9 @@ describe('MediaService.unavailableMedia', () => {
     expect(await service.unavailableMedia('org-a', ['gone'], [])).toEqual([]);
   });
 
-  it('trusts a deleted media of a storage that cannot look at its files', async () => {
+  it('trusts a deleted media while the storage does not answer', async () => {
     const gone = media('gone', { deletedAt: daysAgo(1) });
-    delete (mockStorage as Partial<typeof mockStorage>).fileSize;
+    mockStorage.fileSize.mockRejectedValue(new Error('timeout'));
     const { service } = setup({ media: [gone] });
 
     expect(await service.unavailableMedia('org-a', ['gone'])).toEqual([]);

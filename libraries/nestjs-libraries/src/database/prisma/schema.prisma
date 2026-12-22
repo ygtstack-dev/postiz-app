@@ -546,16 +546,19 @@ model Post {
 // publication. Plain columns without foreign keys, so adding the table never
 // locks the posts table.
 model PostMetrics {
-  id             String   @id @default(uuid())
+  id             String    @id @default(uuid())
   organizationId String
   integrationId  String
   postId         String
   hours          Int
   metrics        String
-  createdAt      DateTime @default(now())
+  createdAt      DateTime  @default(now())
+  completedAt    DateTime?
 
   @@unique([postId, hours])
   @@index([organizationId, integrationId, hours, createdAt])
+  @@index([organizationId, hours, createdAt])
+  @@index([completedAt])
 }
 
 model Notifications {

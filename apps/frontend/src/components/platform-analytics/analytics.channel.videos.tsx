@@ -92,11 +92,16 @@ export const ChannelVideos: FC<{ integrationId: string; date: number }> = ({
           <div className="flex items-center gap-[12px] px-[8px] text-[12px] font-[500] uppercase tracking-[0.04em] text-textItemBlur mobile:hidden">
             <div className="w-[110px] shrink-0">{t('date', 'Date')}</div>
             <div className="flex-1 min-w-0">{t('title', 'Title')}</div>
-            {COUNTS.map((count) => (
-              <div key={count.key} className="w-[90px] text-end truncate">
-                {label(count.label, count.key)}
-              </div>
-            ))}
+            <div className="flex items-center gap-[12px]">
+              {COUNTS.map((count) => (
+                <div
+                  key={count.key}
+                  className="w-[90px] first:w-[110px] text-end truncate"
+                >
+                  {label(count.label, count.key)}
+                </div>
+              ))}
+            </div>
             <div className="w-[60px] text-end">{t('link', 'Link')}</div>
           </div>
           {videos.map((video) => (
@@ -119,7 +124,7 @@ export const ChannelVideos: FC<{ integrationId: string; date: number }> = ({
                   return (
                     <div
                       key={count.key}
-                      className="w-[90px] text-end text-[14px] tabular-nums mobile:w-auto mobile:text-start"
+                      className="w-[90px] first:w-[110px] text-end text-[14px] tabular-nums mobile:w-auto mobile:first:w-auto mobile:text-start"
                     >
                       <span className="hidden mobile:inline text-textItemBlur">
                         {label(count.label, count.key)}{' '}
@@ -134,7 +139,11 @@ export const ChannelVideos: FC<{ integrationId: string; date: number }> = ({
                       href={video.share_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[#612bd3] hover:underline"
+                      aria-label={`${t(
+                        'analytics_channel_videos_open',
+                        'Open'
+                      )}: ${video.title}`}
+                      className="underline hover:opacity-70"
                     >
                       {t('analytics_channel_videos_open', 'Open')}
                     </a>

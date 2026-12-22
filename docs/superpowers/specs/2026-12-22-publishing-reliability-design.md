@@ -43,11 +43,11 @@ When a video is live and the platform refused its captions, playlist (YouTube), 
 - Events: `post.published`, `post.failed`, `post.at_risk`. A webhook has a list of events; every existing and new webhook starts with `post.published` only.
 - Body stays the array of posts sent today. `post.failed` adds `error` (the same curated text the calendar shows, `null` when there is none, never the raw failure). `post.at_risk` adds `problems`.
 - `post.failed` is sent for every end of a publish: a text, a refusal, a timeout, and any error of a step after the publish. Only an unexplained error of the publish itself is tried again and sent nothing for.
-- Headers: `X-Postiz-Event`, `X-Postiz-Delivery` (same value on every retry) and, when the webhook has a secret, `X-Postiz-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`.
+- Headers: `X-Postiz-Event`, `X-Postiz-Delivery` (same value on every retry) and, when the webhook has a secret, `X-Postiz-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<event>.<delivery>.<body>">`.
 - A delivery that is not answered with 2xx within 15 seconds is retried: 6 attempts, 1 minute doubling to at most 30. After the last one an in-app notification names the webhook. `post.published` is retried only for a webhook with a secret: receivers from before the retries may act on every request they get.
 - The secret is created on request, shown once, stored encrypted, and never returned by a list. A deleted webhook stops its retries.
 - A redirect is followed only by `post.published` without a secret, as before this change. Elsewhere it is a failed delivery: most redirects turn the POST into a GET without the body.
-- The test of a saved webhook is signed like its deliveries.
+- The test of a saved webhook is signed like its deliveries, as long as it goes to the saved address.
 
 ### R4 Preflight
 Every hour the posts due in the next 6 hours are checked: channel disabled or waiting for a reconnect, the platform definitely refusing the channel, media missing from local storage, settings the provider refuses. A problem sends an in-app notification, an e-mail and `post.at_risk`, once per post, date and set of problems. It never changes the channel or the post. An unanswered platform check is not a problem.
@@ -85,6 +85,9 @@ Lead time 6 hours, ages 6/24/72/168/672, thresholds 3 and 10 posts, 5 GB, 2 hour
 - Best time is a correlation over few posts, the interface says so.
 - `post.failed` follows the errors the workflow stores. The workflows before `postWorkflowV106` try again after a timeout, those before V111 end without a last error when their attempts run out: for them the event can be early or missing. This fork started on V113, only a database taken over from an older installation can still run them.
 - When the server stops between storing an upload and saving its row, a file stays on the disk that nothing points to. The cleanup works from the rows and does not find it.
+- The media cleanup also removes files that were deleted from the media library, once the chosen days have passed and nothing needs them. An organization that turned the cleanup on before this version gets that with the upgrade; the settings screen counts them as a group of their own. **Assumption**: whoever deletes a file from the library does not want it back.
+- On cloud storage the preview and every run ask once for each file that was ever cleaned, 50 at a time: the row does not say that its file is gone. Worth a column of its own once that is many thousands.
+- A file whose uses take more than 15 seconds to read stays until a later run: the lock a save waits for lasts 30 seconds, and a file is never deleted with an answer older than its lock.
 - The captions of a post are limited to 120 KB on YouTube: every step of the publishing job stores them in the history of the job, and Temporal ends a job at 50 MB. Larger ones can be added once the video is published. Facebook itself takes 200 KB.
 - Facebook decides what is a Reel. A video it refuses as one gets a message with the limits and the way out (Page video); the post is not published as a Page video by itself.
 - Preflight asks TikTok with the stored token. A token TikTok refuses before it expires is reported, although a refresh at publishing time could still bring the channel back.

@@ -1,10 +1,13 @@
 import { FC, Fragment, useCallback } from 'react';
 import useSWR from 'swr';
+import { uniqBy } from 'lodash';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   KeptMetric,
   formatMetric,
+  keptColumns,
+  keptName,
   useAgeLabel,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
@@ -16,6 +19,8 @@ interface KeptAge {
 }
 
 const COLUMNS = 4;
+// what grows with the age, the rates of a video come only with the later ages
+const COUNTS = ['views', 'plays', 'likes', 'reactions', 'comments', 'shares'];
 
 export const usePostHistory = (postId: string) => {
   const fetch = useFetch();
@@ -39,7 +44,15 @@ export const PostHistory: FC<{ postId: string }> = ({ postId }) => {
   const age = useAgeLabel();
   const { data, error } = usePostHistory(postId);
   const ages = Array.isArray(data) ? data : [];
-  const columns = (ages[ages.length - 1]?.metrics || []).slice(0, COLUMNS);
+  // a number an age still waits for is in the ages before it
+  const columns = keptColumns(
+    uniqBy(
+      [...ages].reverse().flatMap((row) => row.metrics),
+      keptName
+    ),
+    COLUMNS,
+    COUNTS
+  );
 
   if (error) {
     return (
@@ -77,7 +90,7 @@ export const PostHistory: FC<{ postId: string }> = ({ postId }) => {
         </div>
         {columns.map((column) => (
           <div
-            key={column.key || column.label}
+            key={keptName(column)}
             className="bg-newTableHeader px-[12px] py-[8px] text-[12px] font-[500] uppercase text-textItemBlur text-end truncate"
           >
             {label(column.label, column.key)}
@@ -90,11 +103,11 @@ export const PostHistory: FC<{ postId: string }> = ({ postId }) => {
             </div>
             {columns.map((column) => {
               const metric = row.metrics.find(
-                (p) => (p.key || p.label) === (column.key || column.label)
+                (p) => keptName(p) === keptName(column)
               );
               return (
                 <div
-                  key={column.key || column.label}
+                  key={keptName(column)}
                   className="px-[12px] py-[10px] border-t border-newTableBorder text-end tabular-nums"
                 >
                   {metric ? formatMetric(metric.value, metric) : '-'}

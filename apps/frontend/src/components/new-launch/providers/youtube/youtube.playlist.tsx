@@ -31,13 +31,18 @@ export const YoutubePlaylist: FC<{
     onChange(event);
   };
   useEffect(() => {
-    customFunc.get('playlists').then((data) => setPlaylists(data || []));
+    customFunc
+      .get('playlists')
+      .then((data) => setPlaylists(Array.isArray(data) ? data : []))
+      .catch(() => setPlaylists([]));
     const settings = getValues()[props.name];
     if (settings) {
       setCurrent(settings);
     }
   }, []);
-  if (!playlists?.length) {
+  // the stored playlist can always be taken out, also when YouTube does not
+  // list it
+  if (!playlists?.length && !(playlists && current)) {
     return null;
   }
   return (
@@ -48,6 +53,13 @@ export const YoutubePlaylist: FC<{
       value={current}
     >
       <option value="">{t('youtube_no_playlist', 'No playlist')}</option>
+      {!!current && !playlists.some((playlist) => playlist.id === current) && (
+        <option value={current}>
+          {t('youtube_playlist_unlisted', 'Playlist {{id}} (not in the list)', {
+            id: current,
+          })}
+        </option>
+      )}
       {playlists.map((playlist: any) => (
         <option key={playlist.id} value={playlist.id}>
           {playlist.name}

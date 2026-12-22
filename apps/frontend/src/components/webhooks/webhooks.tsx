@@ -460,6 +460,11 @@ export const AddOrEditWebhook: FC<{
                   onChange={changeEvent(event.value)}
                 />
               ))}
+              {!events.length && (
+                <div className="text-red-400 text-[12px]">
+                  {t('webhook_events_required', 'Choose at least one')}
+                </div>
+              )}
             </div>
             {!!data?.id && <WebhookSecret data={data} reload={reload} />}
             <div className="flex gap-[10px]">

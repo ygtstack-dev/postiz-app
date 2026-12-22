@@ -25,6 +25,15 @@ describe('ioRedis without a Redis', () => {
     expect(both).toEqual(['OK', null]);
   });
 
+  it('lets only the holder of a lock delete it', async () => {
+    await ioRedis.set('held', 'holder', 'EX', 10, 'NX');
+
+    expect(await ioRedis.eval('', 1, 'held', 'other')).toBe(0);
+    expect(await ioRedis.get('held')).toBe('holder');
+    expect(await ioRedis.eval('', 1, 'held', 'holder')).toBe(1);
+    expect(await ioRedis.get('held')).toBeFalsy();
+  });
+
   it('keeps a value that is written again without an expiry', async () => {
     jest.useFakeTimers();
 

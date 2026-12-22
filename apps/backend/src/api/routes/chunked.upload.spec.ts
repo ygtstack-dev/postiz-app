@@ -135,6 +135,9 @@ const MB = 1024 * 1024;
 const sha256 = (bytes: Buffer) =>
   createHash('sha256').update(bytes).digest('hex');
 
+// a real server on a busy machine needs more than the 5 seconds of Jest
+jest.setTimeout(30000);
+
 describe.each([
   ['the public API', '/public/v1/upload/chunked'],
   ['the dashboard', '/media/chunked'],

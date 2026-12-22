@@ -69,10 +69,7 @@ export const UploadCaptionsModal: FC<{
                 'captions_invalid',
                 'Choose an .srt file and write the language as a code such as tr or tr_TR'
               )
-            : t(
-                'captions_upload_failed',
-                'The captions could not be uploaded'
-              );
+            : t('captions_upload_failed', 'The captions could not be uploaded');
       }
     },
     [t]
@@ -127,12 +124,12 @@ export const UploadCaptionsModal: FC<{
         )}
       </div>
       <div className="flex items-center gap-[10px]">
-        <label className="h-[40px] px-[16px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[14px] hover:opacity-80">
+        <label className="h-[40px] px-[16px] flex items-center cursor-pointer border-newTableBorder border rounded-[8px] text-[14px] hover:opacity-80 focus-within:border-newTextColor/60">
           {t('captions_choose_srt', 'Choose an .srt file')}
           <input
             type="file"
             accept=".srt"
-            className="hidden"
+            className="sr-only"
             onChange={loadFile}
           />
         </label>

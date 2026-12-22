@@ -36,6 +36,11 @@ class MockRedis {
     return keys.filter((key) => this.data.delete(key)).length;
   }
 
+  // the one script of the project: deletes a lock only for its holder
+  async eval(_script: string, _keys: number, key: string, holder: string) {
+    return this.read(key) === holder ? this.del(key) : 0;
+  }
+
   async hset(key: string, field: string, value: any) {
     this.data.set(key, { ...this.data.get(key), [field]: value });
     return 1;
