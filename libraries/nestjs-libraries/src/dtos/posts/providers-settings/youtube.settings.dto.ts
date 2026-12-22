@@ -1,4 +1,5 @@
 import {
+  IsByteLength,
   IsArray,
   IsBoolean,
   IsDefined,
@@ -197,12 +198,18 @@ export class YoutubeSettingsDto {
   @IsOptional()
   @ValidateIf((p) => !!p.captions)
   @IsString()
+  // every step of a long upload stores them again in the publish workflow, that
+  // Temporal ends at 50 MB: the post would stay queued and go out twice
+  @IsByteLength(0, 120 * 1024, {
+    message:
+      'Captions can have up to 120 KB, a larger file can be added once the video is published',
+  })
   @Matches(/-->/, {
     message: 'Captions must be the text of an SRT file, with timings',
   })
   @JSONSchema({
     description:
-      'Subtitles of the video: the plain UTF-8 text of an SRT file. Added as a published caption track once the video is uploaded (450 quota units), unless the language already has one. A failure to add it does not fail the post',
+      'Subtitles of the video: the plain UTF-8 text of an SRT file of up to 120 KB. Added as a published caption track once the video is uploaded (450 quota units), unless the language already has one. A failure to add it does not fail the post',
   })
   captions?: string;
 

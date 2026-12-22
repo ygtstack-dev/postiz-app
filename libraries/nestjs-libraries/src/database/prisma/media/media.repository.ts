@@ -2,8 +2,18 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 import { Injectable } from '@nestjs/common';
 import { SaveMediaInformationDto } from '@gitroom/nestjs-libraries/dtos/media/save.media.information.dto';
 
+// a user picture, an agency logo or an app icon is never a post's file
+const notAPicture = {
+  userPicture: { none: {} },
+  agencies: { none: {} },
+  oauthApps: { none: {} },
+};
+
 // what the media cleanup needs to know of a post that uses a file
 const cleanupPostSelect = {
+  group: true,
+  parentPostId: true,
+  delay: true,
   state: true,
   publishDate: true,
   publishedAt: true,
@@ -18,7 +28,8 @@ export class MediaRepository {
     private _post: PrismaRepository<'post'>,
     private _sets: PrismaRepository<'sets'>,
     private _signatures: PrismaRepository<'signatures'>,
-    private _mediaCleanup: PrismaRepository<'mediaCleanup'>
+    private _mediaCleanup: PrismaRepository<'mediaCleanup'>,
+    private _integration: PrismaRepository<'integration'>
   ) {}
 
   saveFile(org: string, fileName: string, filePath: string, originalName?: string) {
@@ -251,22 +262,20 @@ export class MediaRepository {
     });
   }
 
-  // a user picture, an agency logo or an app icon is never a post's file
   cleanupCandidates(org: string) {
     return this._media.model.media.findMany({
       where: {
         organizationId: org,
-        deletedAt: null,
-        userPicture: { none: {} },
-        agencies: { none: {} },
-        oauthApps: { none: {} },
+        ...notAPicture,
       },
       select: {
         id: true,
         path: true,
+        thumbnail: true,
         fileSize: true,
         createdAt: true,
         detachedAt: true,
+        deletedAt: true,
       },
     });
   }
@@ -307,9 +316,10 @@ export class MediaRepository {
     });
   }
 
-  // the content of the sets and live signatures of the organization
-  async organizationTemplates(org: string) {
-    const [sets, signatures] = await Promise.all([
+  // what else keeps a file: the content of the sets and live signatures of the
+  // organization, and the pictures of its channels
+  async organizationKeepers(org: string) {
+    const [sets, signatures, channels] = await Promise.all([
       this._sets.model.sets.findMany({
         where: {
           organizationId: org,
@@ -327,15 +337,30 @@ export class MediaRepository {
           content: true,
         },
       }),
+      this._integration.model.integration.findMany({
+        where: {
+          organizationId: org,
+          deletedAt: null,
+        },
+        select: {
+          picture: true,
+        },
+      }),
     ]);
-    return [...sets, ...signatures].map((template) => template.content);
+    return [
+      ...[...sets, ...signatures].map((template) => template.content),
+      ...channels.map((channel) => channel.picture),
+    ];
   }
 
+  // by its id only a media of the organization, a path can be of another one
   deletedMedia(org: string, ids: string[], paths: string[] = []) {
     return this._media.model.media.findMany({
       where: {
-        organizationId: org,
-        OR: [{ id: { in: ids } }, { path: { in: paths } }],
+        OR: [
+          { id: { in: ids }, organizationId: org },
+          { path: { in: paths } },
+        ],
         deletedAt: { not: null },
       },
       select: {
@@ -360,18 +385,28 @@ export class MediaRepository {
     return count > 0;
   }
 
-  // every post of the organization, deleted ones too, whose media, settings
-  // or text has the media, whether a set or a signature still has it, and
-  // the media as it is now
+  // The media as it is now, every post of the organization that names it,
+  // deleted ones too, the live posts of others that have its path, and how
+  // many sets, signatures, videos (as their cover) and channels have it
   async mediaUses(org: string, media: { id: string; path: string }) {
-    const has = (field: string) =>
-      [media.id, media.path].map((key) => ({ [field]: { contains: key } }));
+    const names = (key: string) => ({
+      OR: ['image', 'settings', 'content'].map((field) => ({
+        [field]: { contains: key },
+      })),
+    });
+    const template = {
+      OR: [
+        { content: { contains: media.path } },
+        { organizationId: org, content: { contains: media.id } },
+      ],
+    };
 
-    const [current, posts, sets, signatures] = await Promise.all([
+    const [current, posts, elsewhere, ...keepers] = await Promise.all([
       this._media.model.media.findFirst({
         where: {
           id: media.id,
           organizationId: org,
+          ...notAPicture,
         },
         select: {
           createdAt: true,
@@ -382,25 +417,60 @@ export class MediaRepository {
       this._post.model.post.findMany({
         where: {
           organizationId: org,
-          OR: [...has('image'), ...has('settings'), ...has('content')],
+          OR: [names(media.id), names(media.path)],
+        },
+        select: cleanupPostSelect,
+      }),
+      this._post.model.post.findMany({
+        where: {
+          organizationId: { not: org },
+          deletedAt: null,
+          ...names(media.path),
         },
         select: cleanupPostSelect,
       }),
       this._sets.model.sets.count({
-        where: {
-          organizationId: org,
-          OR: has('content'),
-        },
+        where: template,
       }),
       this._signatures.model.signatures.count({
         where: {
-          organizationId: org,
           deletedAt: null,
-          OR: has('content'),
+          ...template,
+        },
+      }),
+      this._media.model.media.count({
+        where: {
+          deletedAt: null,
+          thumbnail: media.path,
+          path: { not: media.path },
+        },
+      }),
+      this._integration.model.integration.count({
+        where: {
+          deletedAt: null,
+          picture: media.path,
         },
       }),
     ]);
 
-    return { media: current, posts, templates: sets + signatures };
+    const threads = await this._post.model.post.findMany({
+      where: {
+        group: {
+          in: [...posts, ...elsewhere]
+            .filter((post) => post.parentPostId)
+            .map((post) => post.group),
+        },
+        deletedAt: null,
+      },
+      select: cleanupPostSelect,
+    });
+
+    return {
+      media: current,
+      posts,
+      elsewhere,
+      threads,
+      kept: keepers.some((count) => count > 0),
+    };
   }
 }

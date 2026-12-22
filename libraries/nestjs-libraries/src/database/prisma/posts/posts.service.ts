@@ -21,8 +21,16 @@ import {
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
 import { GetPostsListDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.list.dto';
 import { SearchPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/search.posts.dto';
-import { groupBy, shuffle, uniqBy } from 'lodash';
-import { v4 as uuidv4 } from 'uuid';
+import {
+  groupBy,
+  mapValues,
+  orderBy,
+  shuffle,
+  sumBy,
+  uniq,
+  uniqBy,
+} from 'lodash';
+import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import { CreateGeneratedPostsDto } from '@gitroom/nestjs-libraries/dtos/generator/create.generated.posts.dto';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
@@ -66,11 +74,22 @@ import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/
 import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
+import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
+import { createHash } from 'crypto';
 
 type PostWithConditionals = Post & {
   integration?: Integration;
   childrenPost: Post[];
 };
+
+// how long before its time a post is checked, and how many in one go
+const UPCOMING_HOURS = 6;
+const UPCOMING_PAGE = 50;
+
+// how long an idempotency key is remembered, and how long a request may take
+const IDEMPOTENCY_HOURS = 24;
+const IDEMPOTENCY_LEASE_SECONDS = 10 * 60;
 
 @Injectable()
 export class PostsService {
@@ -84,11 +103,17 @@ export class PostsService {
     private _openaiService: OpenaiService,
     private _temporalService: TemporalService,
     private _refreshIntegrationService: RefreshIntegrationService,
-    private _automationService: AutomationService
+    private _automationService: AutomationService,
+    private _notificationService: NotificationService,
+    private _webhooksService: WebhooksService
   ) {}
 
   searchForMissingThreeHoursPosts() {
     return this._postRepository.searchForMissingThreeHoursPosts();
+  }
+
+  countOverduePosts(hours: number) {
+    return this._postRepository.countOverduePosts(hours);
   }
 
   getPostState(id: string) {
@@ -430,7 +455,9 @@ export class PostsService {
     orgId: string,
     postId: string,
     date: number,
-    forceRefresh = false
+    forceRefresh = false,
+    // a job without a user: a failed refresh leaves the channel as it is
+    quiet = false
   ): Promise<AnalyticsData[] | { missing: true }> {
     const post = await this._postRepository.getPostById(postId, orgId);
     if (!post || !post.releaseId) {
@@ -462,7 +489,9 @@ export class PostsService {
       forceRefresh
     ) {
       const data = await this._refreshIntegrationService.refresh(
-        getIntegration
+        getIntegration,
+        '',
+        quiet
       );
       if (!data) {
         return [];
@@ -513,7 +542,7 @@ export class PostsService {
     } catch (e) {
       // Retry once with a refreshed token
       if (e instanceof RefreshToken && !forceRefresh) {
-        return this.checkPostAnalytics(orgId, postId, date, true);
+        return this.checkPostAnalytics(orgId, postId, date, true, quiet);
       }
       console.log(e);
     }
@@ -579,12 +608,15 @@ export class PostsService {
         publishDate: post.publishDate,
         releaseURL: post.releaseURL,
         analytics: Array.isArray(analytics)
-          ? analytics.map((metric) => ({
-              label: metric.label,
-              total: metric.total ?? String(metric.data?.[0]?.total ?? ''),
-              ...(metric.average ? { average: true } : {}),
-              ...(metric.ratio ? { ratio: true } : {}),
-            }))
+          ? analytics
+              .filter((metric) => !metric.curve)
+              .map((metric) => ({
+                ...(metric.key ? { key: metric.key } : {}),
+                label: metric.label,
+                total: metric.total ?? String(metric.data?.[0]?.total ?? ''),
+                ...(metric.average ? { average: true } : {}),
+                ...(metric.ratio ? { ratio: true } : {}),
+              }))
           : [],
       });
     }
@@ -686,7 +718,10 @@ export class PostsService {
   }
 
   async getPosts(orgId: string, query: GetPostsDto) {
-    return this._postRepository.getPosts(orgId, query);
+    return (await this._postRepository.getPosts(orgId, query)).map(
+      // only the calendar asks for it
+      ({ hasVideo, ...post }) => post
+    );
   }
 
   async getPostsMinified(orgId: string, query: GetPostsDto) {
@@ -1203,6 +1238,49 @@ export class PostsService {
     } catch (err) {}
   }
 
+  // Starts the publish workflow of a post that has none, a running one stays
+  async ensureWorkflow(taskQueue: string, postId: string, orgId: string) {
+    await this._temporalService.client
+      .getRawClient()
+      .workflow.signalWithStart('postWorkflowV113', {
+        workflowId: `post_${postId}`,
+        taskQueue: 'main',
+        signal: 'poke',
+        workflowIdConflictPolicy: 'USE_EXISTING',
+        signalArgs: [],
+        args: [
+          {
+            taskQueue,
+            postId,
+            organizationId: orgId,
+          },
+        ],
+        typedSearchAttributes: new TypedSearchAttributes([
+          {
+            key: postIdSearchParam,
+            value: postId,
+          },
+          {
+            key: organizationId,
+            value: orgId,
+          },
+        ]),
+      });
+  }
+
+  // The run that waits to publish the post
+  async publishRun(postId: string) {
+    try {
+      const { status, runId } = await this._temporalService.client
+        .getRawClient()
+        .workflow.getHandle(`post_${postId}`)
+        .describe();
+      return status.name === 'RUNNING' ? runId : undefined;
+    } catch (err) {
+      return undefined;
+    }
+  }
+
   /**
    * Server-side validation that used to live on the client (`checkValidity` +
    * the manage modal loop). Runs the provider's settings DTO validation, the
@@ -1267,6 +1345,7 @@ export class PostsService {
 
         // Provider-specific media validation (the old client `checkValidity`).
         let errors: string | true = true;
+        let checkFailed = false;
         try {
           errors = await provider.checkValidity(
             media,
@@ -1275,6 +1354,7 @@ export class PostsService {
           );
         } catch (err: any) {
           errors = err?.message || 'Invalid media';
+          checkFailed = true;
         }
 
         const maximumCharacters = provider.maxLength(
@@ -1301,12 +1381,161 @@ export class PostsService {
           valid,
           settingsError,
           errors,
+          checkFailed,
           emptyContent,
           tooLong,
           maximumCharacters,
         };
       })
     );
+  }
+
+  // Tells about the posts due soon that would not go out as they are: their
+  // channel, their files or their settings. It changes neither the post nor the
+  // channel. Returns the cursor of the next page, null after the last.
+  async checkUpcomingPosts(cursor?: string) {
+    const posts = await this._postRepository.getUpcomingPosts(
+      UPCOMING_HOURS,
+      UPCOMING_PAGE,
+      cursor
+    );
+    const channels = new Map<string, string | undefined>();
+    const atRisk: ((typeof posts)[number] & {
+      problems: string[];
+      key: string;
+    })[] = [];
+
+    for (const post of posts) {
+      try {
+        const channel = post.integration.id;
+        if (!channels.has(channel)) {
+          channels.set(
+            channel,
+            await this._integrationService.channelProblem(
+              post.organizationId,
+              channel
+            )
+          );
+        }
+
+        const channelProblem = channels.get(channel);
+        const problems = [
+          channelProblem,
+          ...(await this.postProblems(
+            post.organizationId,
+            post.id,
+            channel
+          ).catch((err) => {
+            // the post of a removed channel cannot be checked
+            if (!channelProblem) {
+              throw err;
+            }
+            return [];
+          })),
+        ].filter((problem): problem is string => !!problem);
+        if (!problems.length) {
+          continue;
+        }
+
+        // the same problem of the same date is told once
+        const key = `post-at-risk:${post.id}:${createHash('sha256')
+          .update(JSON.stringify([post.publishDate, problems]))
+          .digest('hex')
+          .slice(0, 16)}`;
+        if (!(await ioRedis.get(key))) {
+          atRisk.push({ ...post, problems, key });
+        }
+      } catch (err) {
+        console.error(
+          `Could not check the upcoming post ${post.id}:`,
+          (err as Error)?.message
+        );
+      }
+    }
+
+    // one notification for the posts of a channel with the same problem
+    const grouped = Object.values(
+      groupBy(atRisk, (p) => JSON.stringify([p.integration.id, p.problems]))
+    );
+    for (const [first, ...others] of grouped) {
+      await this._notificationService.inAppNotification(
+        first.organizationId,
+        'A scheduled post needs your attention',
+        `Your post on ${first.integration.name} planned for ${dayjs
+          .utc(first.publishDate)
+          .format('YYYY-MM-DD HH:mm')} UTC${
+          others.length ? ` (and ${others.length} more)` : ''
+        } will probably not be published: ${first.problems.join(
+          '; '
+        )}. Please fix it before then ${process.env.FRONTEND_URL}/launches`,
+        true,
+        false,
+        'fail'
+      );
+
+      for (const { key, organizationId, ...post } of [first, ...others]) {
+        await this._webhooksService.notify(
+          organizationId,
+          'post.at_risk',
+          post.integration.id,
+          key.replace('post-at-risk:', ''),
+          async () => [post]
+        );
+        await ioRedis.set(key, '1', 'EX', 48 * 60 * 60);
+      }
+    }
+
+    return posts.length === UPCOMING_PAGE ? posts[posts.length - 1].id : null;
+  }
+
+  private async postProblems(orgId: string, id: string, channel: string) {
+    const posts = await this.getPostsRecursively(id, false, orgId, true);
+    if (!posts.length) {
+      return [];
+    }
+
+    const value = posts.map((post) => ({
+      content: post.content,
+      image: JSON.parse(post.image || '[]') as {
+        path: string;
+        thumbnail?: string;
+      }[],
+    }));
+    const [validation] = await this.validatePosts(orgId, [
+      {
+        integration: { id: channel },
+        settings: JSON.parse(posts[0].settings || '{}'),
+        value,
+      },
+    ]);
+
+    return [
+      ...(await this.missingFiles(this.filesOf(posts).paths)).map(
+        (file) => `the file ${file} is missing`
+      ),
+      ...(validation.emptyContent ? ['the post is empty'] : []),
+      ...(validation.valid
+        ? []
+        : [validation.settingsError || 'the settings are not valid']),
+      // a check that broke off, a file it could not download, says nothing
+      ...(validation.errors === true || validation.checkFailed
+        ? []
+        : [validation.errors]),
+      ...(validation.tooLong ? ['the post is too long'] : []),
+    ];
+  }
+
+  // The names of the files that are gone, only of a storage that can tell
+  private async missingFiles(paths: string[]) {
+    const files = paths.filter((path) => this.storage.isStoredUrl(path));
+
+    const missing: string[] = [];
+    for (const path of this.storage.fileSize ? files : []) {
+      if ((await this.storage.fileSize!(path)) === undefined) {
+        missing.push(path.split('/').pop()!);
+      }
+    }
+    return missing;
   }
 
   /** Returns the first class-validator message (incl. nested children), or ''. */
@@ -1325,23 +1554,208 @@ export class PostsService {
     return '';
   }
 
+  // Runs a create request once per key, a repeated one gets the posts of the
+  // first. The key names the batch the posts are saved in: when the answer was
+  // lost (a restart, no Redis) the posts themselves tell what happened.
+  async createPostOnce(
+    orgId: string,
+    key: string,
+    request: { posts?: any[]; tags?: { label?: string }[] | null },
+    create: (batchId: string) => Promise<any[]>,
+    // the ones the posts are saved with, a set can bring its own
+    requestTags = async () => request.tags
+  ): Promise<{ posts: any[]; replayed: boolean }> {
+    const refuse = (status: number, code: string, message: string) =>
+      new HttpException({ code, message }, status);
+
+    if (!/^[\x21-\x7e]{1,255}$/.test(key)) {
+      throw refuse(
+        400,
+        'idempotency_key_invalid',
+        'The Idempotency-Key must have 1 to 255 characters without spaces'
+      );
+    }
+
+    // a key used again after its time gets a batch of its own, the editor opens
+    // the posts of a batch together
+    const period = Math.floor(
+      Date.now() / (IDEMPOTENCY_HOURS * 60 * 60 * 1000)
+    );
+    const [batchId, previousBatchId] = [period, period - 1].map((number) =>
+      uuidv5(`${orgId}:${number}:${key}`, uuidv5.URL)
+    );
+    const redisKey = `idempotency:posts:${uuidv5(
+      `${orgId}:${key}`,
+      uuidv5.URL
+    )}`;
+    const fingerprint = createHash('sha256')
+      .update(JSON.stringify(request))
+      .digest('hex');
+
+    const token = uuidv4();
+    const claimed = await ioRedis.set(
+      redisKey,
+      JSON.stringify({ fingerprint, token }),
+      'EX',
+      IDEMPOTENCY_LEASE_SECONDS,
+      'NX'
+    );
+    if (!claimed) {
+      const record = JSON.parse((await ioRedis.get(redisKey)) || 'null');
+      if (record && record.fingerprint !== fingerprint) {
+        throw refuse(
+          422,
+          'idempotency_mismatch',
+          'The Idempotency-Key was used for another request'
+        );
+      }
+      if (!record?.posts) {
+        throw refuse(
+          409,
+          'idempotency_in_progress',
+          'The first request with this Idempotency-Key still runs, try again in a few seconds. When the server stopped during that request this can last 10 minutes'
+        );
+      }
+      return { posts: record.posts, replayed: true };
+    }
+
+    try {
+      // a batch is as old as its first post, a comment added later is not
+      const rows = Object.values(
+        groupBy(
+          await this._postRepository.getPostsOfBatches(orgId, [
+            batchId,
+            previousBatchId,
+          ]),
+          'batchId'
+        )
+      )
+        .filter(
+          ([oldest]) =>
+            Date.now() - oldest.createdAt.getTime() <
+            IDEMPOTENCY_HOURS * 60 * 60 * 1000
+        )
+        .flat();
+      const channels = groupBy(
+        request.posts || [],
+        (post) => post?.integration?.id
+      );
+      if (rows.some(({ integrationId }) => !channels[integrationId])) {
+        throw refuse(
+          422,
+          'idempotency_mismatch',
+          'The Idempotency-Key was used for another request'
+        );
+      }
+
+      // The first post of each channel, a comment removed in the calendar since
+      // looks like one that was deleted. An edit can also have added comments.
+      const firsts = mapValues(channels, (wanted, channel) =>
+        orderBy(
+          orderBy(
+            rows.filter(
+              (row) => row.integrationId === channel && !row.parentPostId
+            ),
+            [(row) => !!row.deletedAt]
+          ).slice(0, wanted.length),
+          'createdAt'
+        )
+      );
+      const incomplete = Object.entries(channels).some(
+        ([channel, wanted]) =>
+          firsts[channel].length < wanted.length ||
+          rows.filter((row) => row.integrationId === channel).length <
+            sumBy(wanted, (post) => post?.value?.length || 0)
+      );
+      const saved = (request.posts || []).flatMap(
+        (post) => firsts[post?.integration?.id].shift() || []
+      );
+      if (
+        rows.length &&
+        (incomplete ||
+          (saved.some((post) => !post._count.tags) &&
+            (await this.hasTags(orgId, await requestTags()))))
+      ) {
+        throw refuse(
+          409,
+          'idempotency_outcome_unknown',
+          `The first request with this Idempotency-Key stopped while it saved these posts: ${saved
+            .map((post) => post.id)
+            .join(', ')}. Check them before you send a new key`
+        );
+      }
+      for (const post of saved.filter(
+        ({ state, deletedAt }) => state === 'QUEUE' && !deletedAt
+      )) {
+        await this.ensureWorkflow(
+          post.integration.providerIdentifier.split('-')[0].toLowerCase(),
+          post.id,
+          orgId
+        );
+      }
+
+      const posts = saved.length
+        ? saved.map((post) => ({
+            postId: post.id,
+            integration: post.integrationId,
+          }))
+        : await create(batchId);
+      await ioRedis.set(
+        redisKey,
+        JSON.stringify({ fingerprint, posts }),
+        'EX',
+        IDEMPOTENCY_HOURS * 60 * 60
+      );
+      return { posts, replayed: !!saved.length };
+    } catch (err) {
+      // not when it took so long that another request has the key now
+      const record = JSON.parse((await ioRedis.get(redisKey)) || 'null');
+      if (record?.token === token) {
+        await ioRedis.del(redisKey);
+      }
+      throw err;
+    }
+  }
+
+  // a tag the organization doesn't have is left out when a post is saved
+  private async hasTags(orgId: string, tags?: { label?: string }[] | null) {
+    const names = (tags || []).map((tag) => tag?.label).filter(Boolean);
+    return (
+      !!names.length &&
+      (await this._postRepository.getTags(orgId)).some(({ name }) =>
+        names.includes(name)
+      )
+    );
+  }
+
   async createPost(
     orgId: string,
     body: CreatePostDto,
     creationMethod: CreationMethod,
-    keepGroup = false
+    keepGroup = false,
+    batchId: string = uuidv4()
   ): Promise<any[]> {
     const postList = [];
-    const batchId = uuidv4();
+
+    // the files the edits may take out of their posts, read before they change
+    const editedIds = body.posts
+      .flatMap((post) => (post.value || []).map((value) => value.id))
+      .filter(Boolean);
+    const previous = editedIds.length
+      ? await this._postRepository.postsFiles(orgId, editedIds)
+      : [];
+    // a published post keeps the files it went out with, the media cleanup may
+    // have removed them since
+    const published = this.filesOf(
+      body.type === 'update'
+        ? previous.filter((post) => post.state === 'PUBLISHED')
+        : []
+    );
 
     // a file the media cleanup removed can't be published again, the post is
     // refused before anything is saved
-    const media = this.filesOf(
-      body.posts.flatMap((post) =>
-        (post.value || []).flatMap((value) => value.image || [])
-      )
-    );
-    await this.refuseDeletedMedia(orgId, media);
+    const media = this.filesOf(body.posts);
+    await this.refuseDeletedMedia(orgId, media, published);
 
     // an automation of another organization or platform is never attached,
     // and one that was deleted since the editor loaded the post is removed
@@ -1373,10 +1787,6 @@ export class PostsService {
       ) {
         throw new NotFoundException('Post not found');
       }
-      // the files the edit takes out of these posts, read before they change
-      const previousImages = postIds.length
-        ? await this._postRepository.postsImages(orgId, postIds)
-        : [];
 
       const provider = this._integrationManager.getSocialIntegration(
         (post.settings as any)?.__type
@@ -1403,10 +1813,7 @@ export class PostsService {
       const { posts } = await this._mediaService.holdMediaCleanup(
         orgId,
         async () => {
-          await this.refuseDeletedMedia(
-            orgId,
-            this.filesOf((post.value || []).flatMap((p) => p.image || []))
-          );
+          await this.refuseDeletedMedia(orgId, this.filesOf([post]), published);
           return this._postRepository.createOrUpdatePost(
             body.type,
             orgId,
@@ -1443,22 +1850,8 @@ export class PostsService {
       // the media cleanup counts the days of a file taken out from now; a
       // file still in a post of this save, by its id or its path, is not
       const detached = this.filesOf(
-        previousImages
-          .flatMap((previous) => {
-            try {
-              return JSON.parse(previous.image || '[]') as {
-                id?: string;
-                path?: string;
-              }[];
-            } catch (err) {
-              return [];
-            }
-          })
-          .filter(
-            (image) =>
-              !media.ids.includes(image?.id as string) &&
-              !media.paths.includes(image?.path as string)
-          )
+        previous.filter((one) => postIds.includes(one.id)),
+        media
       );
       if (detached.ids.length || detached.paths.length) {
         await this._mediaService
@@ -1487,26 +1880,61 @@ export class PostsService {
     return postList;
   }
 
-  // the ids and the paths of the files of a post; a tool attaches a file under
-  // an id of its own, only its path names it then
-  private filesOf(images: ({ id?: string; path?: string } | null)[]) {
-    const unique = (values: (string | undefined)[]) => [
-      ...new Set(values.filter((value): value is string => !!value)),
-    ];
+  // The ids and the paths of the files posts name, as stored or as sent: their
+  // media, the covers and the files of the settings. A tool attaches a file
+  // under an id of its own, only its path names it then, so a file `except`
+  // has by one of the two is left out.
+  private filesOf(
+    posts: object[],
+    except: { ids: string[]; paths: string[] } = { ids: [], paths: [] }
+  ) {
+    const files: { id?: string; path: string }[] = [];
+    const collect = (value: any) => {
+      if (!value || typeof value !== 'object') {
+        return;
+      }
+      if (typeof value.path === 'string') {
+        files.push(value);
+        if (typeof value.thumbnail === 'string') {
+          files.push({ path: value.thumbnail });
+        }
+      }
+      Object.values(value).forEach(collect);
+    };
+    for (const post of posts as any[]) {
+      for (const field of [
+        post.image,
+        ...(post.value || []).map((value: any) => value.image),
+        post.settings,
+      ]) {
+        try {
+          collect(typeof field === 'string' ? JSON.parse(field) : field);
+        } catch (err) {
+          /** a field that is not a list of files **/
+        }
+      }
+    }
+
+    const named = files.filter(
+      ({ id, path }) =>
+        path && !except.ids.includes(id!) && !except.paths.includes(path)
+    );
     return {
-      ids: unique(images.map((image) => image?.id)),
-      paths: unique(images.map((image) => image?.path)),
+      ids: uniq(named.flatMap(({ id }) => (id ? [id] : []))),
+      paths: uniq(named.map(({ path }) => path)),
     };
   }
 
   private async refuseDeletedMedia(
     orgId: string,
-    files: { ids: string[]; paths: string[] }
+    files: { ids: string[]; paths: string[] },
+    except: { ids: string[]; paths: string[] } = { ids: [], paths: [] }
   ) {
+    const ids = files.ids.filter((id) => !except.ids.includes(id));
+    const paths = files.paths.filter((path) => !except.paths.includes(path));
     if (
-      (files.ids.length || files.paths.length) &&
-      (await this._mediaService.unavailableMedia(orgId, files.ids, files.paths))
-        .length
+      (ids.length || paths.length) &&
+      (await this._mediaService.unavailableMedia(orgId, ids, paths)).length
     ) {
       throw new HttpException(
         {
@@ -1517,6 +1945,24 @@ export class PostsService {
         400
       );
     }
+  }
+
+  // Runs a change that puts a post back in the queue: no file of its thread
+  // may be gone, and the media cleanup waits until the change is saved
+  private requeue<T>(
+    orgId: string,
+    post: { group: string },
+    save: () => Promise<T>
+  ) {
+    return this._mediaService.holdMediaCleanup(orgId, async () => {
+      await this.refuseDeletedMedia(
+        orgId,
+        this.filesOf(
+          await this._postRepository.getPostsByGroup(orgId, post.group)
+        )
+      );
+      return save();
+    });
   }
 
   // Update ONLY the provider settings of a not-yet-published post (scheduled or
@@ -1704,6 +2150,23 @@ export class PostsService {
     return this._postRepository.changeState(id, state, err, body);
   }
 
+  // The post when the error a workflow stored on it is the end of the publish.
+  // A publish that failed without an explanation is stored too, but tried again:
+  // when that fails for good the workflow stores a text. After the publish
+  // nothing is tried again.
+  async failedPost(id: string, err: any) {
+    const final =
+      typeof err === 'string' ||
+      ['bad_body', 'refresh_token'].includes(err?.cause?.type) ||
+      !!err?.cause?.timeoutType ||
+      (!!err?.activityType &&
+        !['postSocial', 'postSocialPending', 'postComment'].includes(
+          err.activityType
+        ));
+
+    return final ? this._postRepository.getFailedPostForWebhook(id) : null;
+  }
+
   async changePostStatus(
     orgId: string,
     id: string,
@@ -1715,7 +2178,8 @@ export class PostsService {
     }
 
     const state: State = status === 'draft' ? 'DRAFT' : 'QUEUE';
-    await this._postRepository.changeState(id, state);
+    const save = () => this._postRepository.changeState(id, state);
+    await (state === 'QUEUE' ? this.requeue(orgId, getPostById, save) : save());
 
     try {
       await this.startWorkflow(
@@ -1727,6 +2191,55 @@ export class PostsService {
     } catch (err) {}
 
     return { id, state };
+  }
+
+  // Moves a post that still waits. One whose time passed, or passes while it is
+  // moved, may be on its way to the platform: a new workflow would publish it a
+  // second time.
+  async movePost(orgId: string, id: string, date: string) {
+    const post = await this._postRepository.getPostById(id, orgId);
+    if (!post || post.deletedAt || post.parentPostId) {
+      throw new HttpException(
+        { code: 'post_not_found', message: 'Post not found' },
+        404
+      );
+    }
+    if (
+      post.state !== 'DRAFT' &&
+      (post.state !== 'QUEUE' ||
+        dayjs(post.publishDate).isBefore(dayjs().add(1, 'minute')))
+    ) {
+      throw new HttpException(
+        {
+          code: 'post_not_movable',
+          message:
+            'Only a draft or a scheduled post that goes out in more than a minute can be moved',
+        },
+        409
+      );
+    }
+    if (dayjs(date).isBefore(dayjs())) {
+      throw new HttpException(
+        { code: 'date_in_past', message: 'The date already passed' },
+        400
+      );
+    }
+
+    const waited = await this.publishRun(id);
+    const { publishDate } = await this.changeDate(orgId, id, date, 'update');
+    const waits = await this.publishRun(id);
+    // the old run would still publish at the old date
+    if (post.state === 'QUEUE' && (!waits || waits === waited)) {
+      throw new HttpException(
+        {
+          code: 'post_not_scheduled',
+          message:
+            'The date is saved, but the publish could not be scheduled for it. Send the request again',
+        },
+        503
+      );
+    }
+    return { id, publishDate, state: post.state };
   }
 
   async changeDate(
@@ -1746,13 +2259,18 @@ export class PostsService {
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
     // update: Just change the date without changing the status
-    const newDate = await this._postRepository.changeDate(
-      orgId,
-      id,
-      date,
-      getPostById.state === 'DRAFT',
-      action
-    );
+    const save = () =>
+      this._postRepository.changeDate(
+        orgId,
+        id,
+        date,
+        getPostById.state === 'DRAFT',
+        action
+      );
+    const newDate = await (action === 'schedule' &&
+    getPostById.state !== 'DRAFT'
+      ? this.requeue(orgId, getPostById, save)
+      : save());
 
     // A scheduled post always waits for its new date
     if (action === 'schedule' || queued) {

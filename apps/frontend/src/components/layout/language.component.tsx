@@ -75,6 +75,7 @@ export const ChangeLanguageComponent = () => {
     const rtlLanguages = ['he', 'ar'];
     const dir = rtlLanguages.includes(language) ? 'rtl' : 'ltr';
     document.documentElement.setAttribute('dir', dir);
+    document.documentElement.setAttribute('lang', language);
   };
 
   // Function to get language name in its native script

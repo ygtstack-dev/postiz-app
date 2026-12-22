@@ -26,6 +26,24 @@ export class InfiniteWorkflowRegister implements OnModuleInit {
           });
       } catch (err) {}
 
+      try {
+        await this._temporalService.client
+          ?.getRawClient()
+          ?.workflow?.start('upcomingPostsWorkflow', {
+            workflowId: 'upcoming-posts-workflow',
+            taskQueue: 'main',
+          });
+      } catch (err) {}
+
+      try {
+        await this._temporalService.client
+          ?.getRawClient()
+          ?.workflow?.start('postMetricsWorkflow', {
+            workflowId: 'post-metrics-workflow',
+            taskQueue: 'main',
+          });
+      } catch (err) {}
+
       // the daily media cleanup only ran a day after it was turned on, the
       // hourly one replaces it; the daily one stops only once the hourly runs
       let hourly = false;

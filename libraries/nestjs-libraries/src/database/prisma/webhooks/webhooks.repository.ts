@@ -22,7 +22,16 @@ export class WebhooksRepository {
         organizationId: orgId,
         deletedAt: null,
       },
-      include: {
+      select: {
+        id: true,
+        name: true,
+        url: true,
+        events: true,
+        secret: true,
+        organizationId: true,
+        createdAt: true,
+        updatedAt: true,
+        deletedAt: true,
         integrations: {
           select: {
             integration: {
@@ -47,6 +56,25 @@ export class WebhooksRepository {
       },
       select: {
         id: true,
+        name: true,
+        url: true,
+        events: true,
+        secret: true,
+      },
+    });
+  }
+
+  setSecret(orgId: string, id: string, secret: string) {
+    return this._webhooks.model.webhooks.update({
+      where: {
+        id,
+        organizationId: orgId,
+      },
+      data: {
+        secret,
+      },
+      select: {
+        id: true,
       },
     });
   }
@@ -59,6 +87,9 @@ export class WebhooksRepository {
       },
       data: {
         deletedAt: new Date(),
+      },
+      select: {
+        id: true,
       },
     });
   }
@@ -73,10 +104,15 @@ export class WebhooksRepository {
         organizationId: orgId,
         url: body.url,
         name: body.name,
+        ...(body.events ? { events: body.events } : {}),
       },
       update: {
         url: body.url,
         name: body.name,
+        ...(body.events ? { events: body.events } : {}),
+      },
+      select: {
+        id: true,
       },
     });
 
@@ -92,6 +128,9 @@ export class WebhooksRepository {
             integrationId: integration.id,
           })),
         },
+      },
+      select: {
+        id: true,
       },
     });
 

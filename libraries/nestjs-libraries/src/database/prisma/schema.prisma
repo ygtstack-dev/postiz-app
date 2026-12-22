@@ -542,6 +542,22 @@ model Post {
   @@index([releaseId])
 }
 
+// What the platform counted for a post at a fixed age, in hours after its
+// publication. Plain columns without foreign keys, so adding the table never
+// locks the posts table.
+model PostMetrics {
+  id             String   @id @default(uuid())
+  organizationId String
+  integrationId  String
+  postId         String
+  hours          Int
+  metrics        String
+  createdAt      DateTime @default(now())
+
+  @@unique([postId, hours])
+  @@index([organizationId, integrationId, hours, createdAt])
+}
+
 model Notifications {
   id             String       @id @default(uuid())
   organizationId String
@@ -769,6 +785,10 @@ model Webhooks {
   name           String
   organizationId String
   url            String
+  // what it is told about, see webhookEvents
+  events         String[]               @default(["post.published"])
+  // encrypted, signs the deliveries; none until it is asked for
+  secret         String?
   deletedAt      DateTime?
   createdAt      DateTime               @default(now())
   updatedAt      DateTime               @updatedAt

@@ -929,9 +929,16 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
 
             if (!response.ok) {
               if (response.status !== 402) {
-                const { message } = await response.json().catch(() => ({}));
+                const { code, message } = await response
+                  .json()
+                  .catch(() => ({}));
                 toaster.show(
-                  typeof message === 'string'
+                  code === 'media_deleted'
+                    ? t(
+                        'post_media_deleted',
+                        'A file of this post was deleted from the media library. Remove it and choose the file again.'
+                      )
+                    : typeof message === 'string'
                     ? message
                     : t('post_save_failed', 'Could not save the post'),
                   'warning'

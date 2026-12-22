@@ -512,7 +512,9 @@ export const Menu: FC<{
               </div>
             </div>
           )}
-          {canDisable && !findIntegration?.customFields && (
+          {canDisable &&
+            !findIntegration?.customFields &&
+            !findIntegration?.isWeb3 && (
             <div
               className="flex gap-[12px] items-center py-[8px] px-[10px]"
               onClick={refreshChannel(findIntegration!)}

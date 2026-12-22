@@ -2,10 +2,14 @@ import { FacebookProvider } from '@gitroom/nestjs-libraries/integrations/social/
 import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
 import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { plainToInstance } from 'class-transformer';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { validateSync } from 'class-validator';
 
+const mockTimer = jest.fn((_ms: number) => Promise.resolve());
 jest.mock('@gitroom/helpers/utils/timer', () => ({
-  timer: () => Promise.resolve(),
+  timer: (ms: number) => mockTimer(ms),
 }));
 
 const box = (type: string, payload: Buffer) => {
@@ -51,6 +55,7 @@ const mockMeta = (
   file: Buffer | undefined,
   overrides: {
     start?: () => Response;
+    finish?: () => Response;
     readAfterFinish?: (attempt: number) => Response;
     thumbnail?: () => Response;
     captionsList?: () => Response;
@@ -97,7 +102,9 @@ const mockMeta = (
             );
       }
       finished = true;
-      return new Response(JSON.stringify({ success: true }), { status: 200 });
+      return overrides.finish
+        ? overrides.finish()
+        : new Response(JSON.stringify({ success: true }), { status: 200 });
     }
 
     if (url.href.startsWith('https://rupload.facebook.com/')) {
@@ -234,6 +241,27 @@ describe('FacebookProvider video posts', () => {
       { internalId: 'page-1' } as any
     );
 
+  it('reads the length of a stored video from the disk', async () => {
+    const env = { ...process.env };
+    const directory = mkdtempSync(join(tmpdir(), 'facebook-spec-'));
+    writeFileSync(join(directory, 'episode.mp4'), mp4(60));
+    process.env.UPLOAD_DIRECTORY = directory;
+    process.env.FRONTEND_URL = 'https://cdn.test';
+    process.env.STORAGE_PROVIDER = 'local';
+    try {
+      const calls = mockMeta(undefined);
+
+      await publish({});
+
+      expect(finishCall(calls)).toBeDefined();
+      expect(videosCall(calls)).toBeUndefined();
+      expect(calls.some((c) => c.url.href === VIDEO_URL)).toBe(false);
+    } finally {
+      process.env = env;
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   describe('a video of 90 seconds or less', () => {
     it('is published through the Reels API', async () => {
       const calls = mockMeta(mp4(75));
@@ -355,6 +383,206 @@ describe('FacebookProvider video posts', () => {
         pendingData: { postType: 'reel', videoId: 'reel-1', finished: true },
       });
     });
+
+    describe('once the finish call was sent', () => {
+      const reel = (publishing: string) => () =>
+        new Response(
+          JSON.stringify({
+            status: {
+              video_status: 'upload_complete',
+              uploading_phase: { status: 'complete' },
+              publishing_phase: { status: publishing },
+            },
+          }),
+          { status: 200 }
+        );
+      const finalize = () =>
+        new FacebookProvider().finalizePost(
+          'token',
+          { postType: 'reel', videoId: 'reel-1' } as any,
+          { internalId: 'page-1' } as any
+        );
+
+      it.each([
+        [
+          '502',
+          () => new Response('<html>Bad gateway</html>', { status: 502 }),
+        ],
+        ['503', () => new Response('{"error":{"code":2}}', { status: 503 })],
+        [
+          'a request limit',
+          () => graphError(4, undefined, '(#4) limit reached'),
+        ],
+      ])(
+        'does not take a status read that fails with %s for a refusal',
+        async (_name, answer) => {
+          global.fetch = jest.fn(async () => answer()) as any;
+          const pendingData = {
+            postType: 'reel',
+            videoId: 'reel-1',
+            finished: true,
+          } as any;
+
+          expect(
+            await new FacebookProvider().checkPostStatus('token', pendingData, {
+              internalId: 'page-1',
+            } as any)
+          ).toEqual({ status: 'pending', pendingData });
+        }
+      );
+
+      it.each(['in_progress', 'complete'])(
+        'keeps waiting when it was answered with an error and publishing is %s',
+        async (publishing) => {
+          mockMeta(undefined, {
+            finish: () => new Response('timeout', { status: 504 }),
+            readAfterFinish: reel(publishing),
+          });
+
+          expect(await finalize()).toMatchObject({
+            status: 'pending',
+            pendingData: { finished: true },
+          });
+        }
+      );
+
+      it.each([4, 17, 32, 613])(
+        'sends it again after the request limit %s',
+        async (code) => {
+          const calls = mockMeta(undefined, { finish: () => graphError(code) });
+
+          const { pendingData } = (await finalize()) as any;
+
+          expect(pendingData.finished).toBeUndefined();
+          const next = new FacebookProvider();
+          jest
+            .spyOn(next as any, 'fetch')
+            .mockImplementation(reel('not_started') as any);
+          expect(
+            (
+              await next.checkPostStatus('token', pendingData, {
+                internalId: 'page-1',
+              } as any)
+            ).status
+          ).toBe('ready');
+          expect(calls.filter((call) => call.method === 'GET')).toHaveLength(0);
+        }
+      );
+
+      it('pauses before the old blocking post sends it again', async () => {
+        const limited = [4, 4];
+        const calls = mockMeta(mp4(60), {
+          finish: () => {
+            const code = limited.pop();
+            return code
+              ? graphError(code)
+              : new Response(JSON.stringify({ success: true }), {
+                  status: 200,
+                });
+          },
+          readAfterFinish: (attempt) =>
+            attempt > 2 ? reel('complete')() : reel('not_started')(),
+        });
+        mockTimer.mockClear();
+
+        const [result] = await publish({});
+
+        expect(result.status).toBe('success');
+        const finishes = calls.filter(
+          (call) =>
+            call.url.pathname.endsWith('/video_reels') &&
+            call.url.searchParams.get('upload_phase') !== 'start'
+        );
+        expect(finishes).toHaveLength(3);
+        expect(mockTimer.mock.calls.length).toBeGreaterThanOrEqual(2);
+      });
+
+      it('keeps waiting when the status can not be reached', async () => {
+        global.fetch = jest.fn(async () => {
+          throw new TypeError('fetch failed');
+        }) as any;
+        const pendingData = {
+          postType: 'reel',
+          videoId: 'reel-1',
+          finished: true,
+        } as any;
+
+        expect(
+          await new FacebookProvider().checkPostStatus('token', pendingData, {
+            internalId: 'page-1',
+          } as any)
+        ).toEqual({ status: 'pending', pendingData });
+      });
+
+      it('does not take one early read for a refusal after a lost answer', async () => {
+        mockMeta(undefined, {
+          finish: () => new Response('timeout', { status: 504 }),
+          readAfterFinish: reel('not_started'),
+        });
+
+        expect(await finalize()).toMatchObject({
+          status: 'pending',
+          pendingData: { finished: true },
+        });
+      });
+
+      it('keeps waiting when nothing tells whether Facebook took it', async () => {
+        mockMeta(undefined, {
+          finish: () => new Response('timeout', { status: 504 }),
+          readAfterFinish: () => new Response('timeout', { status: 504 }),
+        });
+
+        expect(await finalize()).toMatchObject({
+          status: 'pending',
+          pendingData: { finished: true },
+        });
+      });
+
+      it('fails the post when Facebook refused it', async () => {
+        mockMeta(undefined, {
+          finish: () => graphError(1363040, undefined, 'Wrong aspect ratio'),
+          readAfterFinish: reel('not_started'),
+        });
+
+        await expect(finalize()).rejects.toMatchObject({ type: 'bad_body' });
+      });
+    });
+
+    // also after a finish call whose connection broke, nothing notes that one
+    it.each([
+      ['fails', () => new Response('Bad gateway', { status: 502 }), true],
+      ['is over the request limit', () => graphError(4), true],
+      ['is refused', () => graphError(10, undefined, 'No permission'), false],
+    ])(
+      'asks again before the finish call unless the read %s',
+      async (_name, answer, waits) => {
+        global.fetch = jest.fn(async () => answer()) as any;
+        const pendingData = { postType: 'reel', videoId: 'reel-1' } as any;
+        const check = new FacebookProvider().checkPostStatus(
+          'token',
+          pendingData,
+          { internalId: 'page-1' } as any
+        );
+
+        await (waits
+          ? expect(check).resolves.toEqual({ status: 'pending', pendingData })
+          : expect(check).rejects.toMatchObject({ type: 'bad_body' }));
+      }
+    );
+
+    it.each(['1363040', '1363127', '1363128', '1363129'])(
+      'says how to publish a video Facebook takes for no Reel (%s)',
+      (code) => {
+        expect(
+          new FacebookProvider().handleErrors(
+            JSON.stringify({ error: { code: 100, error_subcode: +code } })
+          )
+        ).toEqual({
+          type: 'bad-body',
+          value: expect.stringContaining('Page video'),
+        });
+      }
+    );
 
     it('explains the 30 Reels per day limit', async () => {
       mockMeta(mp4(75), {
@@ -559,6 +787,27 @@ describe('FacebookProvider video posts', () => {
 
   describe('captions', () => {
     const SRT = '1\n00:00:00,000 --> 00:00:02,000\nMerhaba dünya\n';
+
+    it.each([
+      ['of 200 KB', { captions: SRT + 'a'.repeat(204_000) }, []],
+      ['over 200 KB', { captions: SRT + 'ş'.repeat(103_000) }, ['captions']],
+      [
+        'of a story, that nobody sees',
+        { post_type: 'story', captions: 'x', captions_language: '' },
+        [],
+      ],
+    ])('checks captions %s', (_name, settings, refused) => {
+      expect(
+        validateSync(
+          plainToInstance(FacebookDto, {
+            post_type: 'post',
+            captions_language: 'tr_TR',
+            ...settings,
+          })
+        ).map((error) => error.property)
+      ).toEqual(refused);
+    });
+
     const uploads = (calls: Call[]) =>
       calls.filter(
         (c) =>
@@ -654,6 +903,37 @@ describe('FacebookProvider video posts', () => {
         'Facebook did not add the captions to the video',
         expect.objectContaining({ videoId: 'reel-1' })
       );
+      expect(result.note).toBe(
+        'Your post is live, but Facebook did not take the captions. Please add what is missing on Facebook.'
+      );
+    });
+
+    it('names the cover and the captions Facebook refused in one note', async () => {
+      mockMeta(mp4(95), {
+        captionsUpload: () => graphError(482, undefined, 'locale applied'),
+        thumbnail: () => graphError(10),
+      });
+
+      const [result] = await publish(
+        { captions: SRT, captions_language: 'tr_TR' },
+        'https://cdn.test/uploads/cover.jpg'
+      );
+
+      expect(result).toMatchObject({
+        status: 'success',
+        note: 'Your post is live, but Facebook did not take the cover and the captions. Please add what is missing on Facebook.',
+      });
+    });
+
+    it('leaves no note when Facebook took the captions', async () => {
+      mockMeta(mp4(75));
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr_TR',
+      });
+
+      expect(result.note).toBeUndefined();
     });
 
     it('removes the automatic captions of the language before the upload', async () => {
@@ -831,30 +1111,110 @@ describe('FacebookProvider video posts', () => {
       );
     });
 
-    it('reports the captions of a Page video that was not processed in time', async () => {
-      const calls = mockMeta(undefined, {
-        videoStatus: () =>
-          new Response(
-            JSON.stringify({ status: { video_status: 'processing' } }),
-            { status: 200 }
-          ),
+    describe('of a Page video that takes long to process', () => {
+      const check = (minutes: number) => {
+        mockMeta(undefined, {
+          videoStatus: () =>
+            new Response(
+              JSON.stringify({ status: { video_status: 'processing' } }),
+              { status: 200 }
+            ),
+        });
+        return new FacebookProvider().checkPostStatus(
+          'token',
+          {
+            postType: 'video',
+            videoId: 'video-9',
+            started: Date.now() - minutes * 60 * 1000,
+            madeWithAi: false,
+            captions: SRT,
+            captionsLanguage: 'tr_TR',
+          } as any,
+          { internalId: 'page-1' } as any
+        );
+      };
+
+      it('are waited for as long as the workflow asks', async () => {
+        expect((await check(24)).status).toBe('pending');
       });
 
-      const check = await new FacebookProvider().checkPostStatus(
+      it('are not waited for longer than the old blocking post can', async () => {
+        let now = Date.now();
+        const started = now;
+        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        const calls = mockMeta(undefined, {
+          videoStatus: () => {
+            now += 60 * 1000;
+            return new Response(
+              JSON.stringify({ status: { video_status: 'processing' } }),
+              { status: 200 }
+            );
+          },
+        });
+
+        const [result] = await publish({
+          reels_mode: 'videos',
+          captions: SRT,
+          captions_language: 'tr_TR',
+        });
+
+        expect(result.status).toBe('success');
+        expect(uploads(calls)).toHaveLength(1);
+        expect(now - started).toBeLessThan(7 * 60 * 1000);
+      });
+
+      it('are tried once before the post completes without them', async () => {
+        expect((await check(26)).status).toBe('ready');
+      });
+    });
+
+    it('fails a Page video Facebook could not process', async () => {
+      mockMeta(undefined, {
+        videoStatus: () =>
+          new Response(JSON.stringify({ status: { video_status: 'error' } }), {
+            status: 200,
+          }),
+      });
+
+      await expect(
+        new FacebookProvider().checkPostStatus(
+          'token',
+          {
+            postType: 'video',
+            videoId: 'video-9',
+            started: Date.now(),
+            madeWithAi: false,
+            captions: SRT,
+            captionsLanguage: 'tr_TR',
+          } as any,
+          { internalId: 'page-1' } as any
+        )
+      ).rejects.toMatchObject({ type: 'bad_body' });
+    });
+
+    it('reports the captions of a Page video that was not processed in time', async () => {
+      const calls = mockMeta(undefined, {
+        captionsUpload: () => graphError(100, undefined, 'not processed yet'),
+      });
+
+      const check = await new FacebookProvider().finalizePost(
         'token',
         {
           postType: 'video',
           videoId: 'video-9',
-          started: Date.now() - 60 * 60 * 1000,
           madeWithAi: false,
+          thumbnail: 'https://cdn.test/uploads/cover.jpg',
           captions: SRT,
           captionsLanguage: 'tr_TR',
         } as any,
         { internalId: 'page-1' } as any
       );
 
-      expect(check.status).toBe('completed');
-      expect(uploads(calls)).toHaveLength(0);
+      expect(check).toMatchObject({
+        status: 'completed',
+        note: expect.stringContaining('the captions'),
+      });
+      expect(uploads(calls)).toHaveLength(1);
       expect(console.warn).toHaveBeenCalledWith(
         'Facebook did not add the captions to the video',
         expect.objectContaining({ videoId: 'video-9' })
@@ -1338,6 +1698,140 @@ describe('FacebookProvider post analytics keys', () => {
       'clicks',
       'clicks_by_type',
       'reactions',
+    ]);
+  });
+});
+
+describe('Meta checkChannel', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('reads the Page and takes only a refused token as an answer', async () => {
+    const answer = jest.fn(
+      async (_url: any) => new Response('{"id":"page-1"}', { status: 200 })
+    );
+    global.fetch = answer as any;
+    const check = () =>
+      new FacebookProvider().checkChannel('token', {
+        internalId: 'page-1',
+      } as any);
+
+    await check();
+    expect(String(answer.mock.calls[0][0])).toContain('/page-1?fields=id');
+
+    answer.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: { code: 190, message: 'Error validating access token' },
+        }),
+        { status: 400 }
+      )
+    );
+    await expect(check()).rejects.toMatchObject({ type: 'refresh_token' });
+  });
+});
+
+describe('FacebookProvider.channelVideos', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const video = (id: string, overrides: Record<string, any> = {}) => ({
+    id: `page-1_${id}`,
+    created_time: new Date().toISOString().replace(/\.\d+Z$/, '+0000'),
+    message: `Text ${id}`,
+    permalink_url: `https://www.facebook.com/reel/${id}`,
+    full_picture: `https://scontent/${id}.jpg`,
+    attachments: { data: [{ media_type: 'video', target: { id } }] },
+    ...overrides,
+  });
+
+  const mock = (posts: object[], insights: (id: string) => Response) => {
+    const calls: URL[] = [];
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      return url.pathname.endsWith('/published_posts')
+        ? new Response(JSON.stringify({ data: posts }), { status: 200 })
+        : insights(url.pathname.split('/')[2]);
+    }) as any;
+    return calls;
+  };
+
+  const metrics = (values: Record<string, any>) =>
+    new Response(
+      JSON.stringify({
+        data: Object.entries(values).map(([name, value]) => ({
+          name,
+          values: [{ value }],
+        })),
+      }),
+      { status: 200 }
+    );
+
+  it('lists the videos of the Page with the metrics of each one', async () => {
+    const calls = mock(
+      [
+        video('v1'),
+        video('p1', { attachments: { data: [{ media_type: 'photo' }] } }),
+        video('t1', { attachments: undefined }),
+      ],
+      () =>
+        metrics({
+          fb_reels_total_plays: 900,
+          post_video_likes_by_reaction_type: { like: 10, love: 5 },
+          post_video_social_actions: { COMMENT: 3, SHARE: 0 },
+        })
+    );
+
+    expect(
+      await new FacebookProvider().channelVideos('page-1', 'token', 30)
+    ).toEqual([
+      {
+        id: 'v1',
+        title: 'Text v1',
+        create_time: expect.stringMatching(/Z$/),
+        duration: null,
+        share_url: 'https://www.facebook.com/reel/v1',
+        cover_image_url: 'https://scontent/v1.jpg',
+        view_count: 900,
+        like_count: 15,
+        comment_count: 3,
+        share_count: 0,
+      },
+    ]);
+    expect(calls[0].pathname).toBe('/v25.0/page-1/published_posts');
+    expect(Number(calls[0].searchParams.get('since'))).toBeCloseTo(
+      Date.now() / 1000 - 30 * 24 * 60 * 60,
+      -2
+    );
+  });
+
+  it('keeps the list when the metrics of one video fail', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mock([video('v1'), video('v2')], (id) => {
+      if (id === 'v1') {
+        throw new TypeError('fetch failed');
+      }
+      return metrics({ total_video_views: 7 });
+    });
+
+    const videos = await new FacebookProvider().channelVideos(
+      'page-1',
+      'token',
+      30
+    );
+
+    expect(videos.map((p) => [p.id, p.view_count, p.like_count])).toEqual([
+      ['v1', null, null],
+      ['v2', 7, null],
     ]);
   });
 });

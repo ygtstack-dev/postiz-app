@@ -7,6 +7,7 @@ import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { Button } from '@gitroom/react/form/button';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
+import { useToaster } from '@gitroom/react/toaster/toaster';
 
 export type ReconnectPage = 'calendar' | 'analytics' | 'automations';
 
@@ -47,8 +48,42 @@ export const suggestedFeatures = (
         (feature) => page === 'calendar' || feature.pages.includes(page)
       );
 
-export const useReconnect = () => {
+// sends the user to the platform to connect a channel again. A channel that is
+// connected without a page of its platform has no address to go to.
+export const useReconnectLink = () => {
   const fetch = useFetch();
+  const toaster = useToaster();
+  const t = useT();
+
+  return useCallback(
+    async (channel: { identifier: string; internalId?: string }) => {
+      const { url } = await (
+        await fetch(
+          `/integrations/social/${encodeURIComponent(
+            channel.identifier
+          )}?refresh=${encodeURIComponent(channel.internalId || '')}`
+        )
+      )
+        .json()
+        .catch(() => ({}));
+      if (!/^https?:\/\//i.test(String(url || ''))) {
+        toaster.show(
+          t(
+            'reconnect_no_link',
+            'No page was found to reconnect this channel on. Add it again with "Add Channel".'
+          ),
+          'warning'
+        );
+        return;
+      }
+      window.location.href = url;
+    },
+    [t]
+  );
+};
+
+export const useReconnect = () => {
+  const reconnectLink = useReconnectLink();
   const router = useRouter();
 
   return useCallback(
@@ -61,20 +96,9 @@ export const useReconnect = () => {
       if (!channel.internalId) {
         return;
       }
-      const { url } = await (
-        await fetch(
-          `/integrations/social/${encodeURIComponent(
-            channel.identifier
-          )}?refresh=${encodeURIComponent(channel.internalId)}`
-        )
-      )
-        .json()
-        .catch(() => ({}));
-      if (url) {
-        window.location.href = url;
-      }
+      await reconnectLink(channel);
     },
-    []
+    [reconnectLink]
   );
 };
 

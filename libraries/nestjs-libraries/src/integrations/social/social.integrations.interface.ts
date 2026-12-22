@@ -61,6 +61,10 @@ export interface IAuthenticator {
     captions: { srt: string; language: string; name?: string },
     integration: Integration
   ): Promise<'uploaded' | 'exists'>; // Adds an SRT caption track to a published video, 'exists' when its language already has one; throws when the platform refuses it
+  checkChannel?(
+    accessToken: string,
+    integration: Integration
+  ): Promise<void>; // Asks the platform whether it still accepts the channel, read only; throws RefreshToken or Disconnect when it does not and any other error when it could not tell
   changeNickname?(
     id: string,
     accessToken: string,

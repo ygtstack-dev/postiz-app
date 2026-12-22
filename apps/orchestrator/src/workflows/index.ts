@@ -26,3 +26,6 @@ export * from './automation.workflow';
 export * from './automation.cleanup.workflow';
 export * from './media.cleanup.workflow';
 export * from './media.cleanup.workflow.v2';
+export * from './send.webhook.workflow';
+export * from './upcoming.posts.workflow';
+export * from './post.metrics.workflow';

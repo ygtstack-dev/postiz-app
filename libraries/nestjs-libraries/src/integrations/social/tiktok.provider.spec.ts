@@ -1,4 +1,7 @@
 import { TiktokProvider } from '@gitroom/nestjs-libraries/integrations/social/tiktok.provider';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 jest.mock('@gitroom/helpers/utils/timer', () => ({
   timer: () => Promise.resolve(),
@@ -111,6 +114,25 @@ describe('TiktokProvider.channelVideos', () => {
     });
   });
 
+  it('lists the newest 200 videos', async () => {
+    const calls = mockTiktok(
+      Array.from(
+        { length: 12 },
+        (_, i) => () =>
+          page(
+            Array.from({ length: 20 }, (__, j) => video(`${i}-${j}`, 1)),
+            true,
+            1700000000000 + i
+          )
+      )
+    );
+
+    expect(
+      await provider.channelVideos('open-id', 'token', 30)
+    ).toHaveLength(200);
+    expect(calls).toHaveLength(10);
+  });
+
   it('stops when TikTok has no more videos', async () => {
     const calls = mockTiktok([() => page([video('1', 1)], false, 1)]);
 
@@ -179,5 +201,111 @@ describe('TiktokProvider.channelVideos', () => {
 
     expect(videos.map((v) => v.id)).toEqual(['1']);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe('TiktokProvider video upload', () => {
+  const env = { ...process.env };
+  const realFetch = global.fetch;
+  let directory: string;
+
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'tiktok-spec-'));
+    writeFileSync(join(directory, 'episode.mp4'), Buffer.alloc(2048, 1));
+    process.env.UPLOAD_DIRECTORY = directory;
+    process.env.FRONTEND_URL = 'https://app.example';
+    process.env.STORAGE_PROVIDER = 'local';
+  });
+
+  afterEach(() => {
+    process.env = { ...env };
+    global.fetch = realFetch;
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('reads a stored video from the disk and not through the public address', async () => {
+    const urls: string[] = [];
+    let uploaded = 0;
+    global.fetch = jest.fn(async (input: any, init: any = {}) => {
+      urls.push(String(input));
+      if (String(input).startsWith('https://open.tiktokapis.com/')) {
+        expect(JSON.parse(init.body).source_info.video_size).toBe(2048);
+        return new Response(
+          JSON.stringify({
+            data: { publish_id: 'p-1', upload_url: 'https://up.tiktok.test/1' },
+          }),
+          { status: 200 }
+        );
+      }
+      for await (const chunk of init.body) {
+        uploaded += chunk.length;
+      }
+      return new Response('{}', { status: 201 });
+    }) as any;
+
+    const [response] = await new TiktokProvider().postPending(
+      'open-id',
+      'token',
+      [
+        {
+          id: 'post-1',
+          message: 'Episode',
+          settings: {
+            content_posting_method: 'DIRECT_POST',
+            privacy_level: 'SELF_ONLY',
+          },
+          media: [
+            {
+              type: 'video',
+              path: 'https://app.example/uploads/episode.mp4',
+            },
+          ],
+        },
+      ] as any,
+      {} as any
+    );
+
+    expect(response.status).toBe('pending');
+    expect(urls.some((url) => url.startsWith('https://app.example'))).toBe(
+      false
+    );
+    expect(urls).toContain('https://up.tiktok.test/1');
+    expect(uploaded).toBe(2048);
+  });
+});
+
+describe('TiktokProvider.checkChannel', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const check = (tokenExpiration: Date) =>
+    new TiktokProvider().checkChannel('token', { tokenExpiration } as any);
+
+  it('asks only while the stored token is valid', async () => {
+    const answer = jest.fn(async () => new Response('{}', { status: 200 }));
+    global.fetch = answer as any;
+
+    await check(new Date(Date.now() - 1000));
+    expect(answer).not.toHaveBeenCalled();
+
+    await check(new Date(Date.now() + 60_000));
+    expect(answer).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes a refused token as an answer', async () => {
+    global.fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ error: { code: 'access_token_invalid' } }),
+          { status: 401 }
+        )
+    ) as any;
+
+    await expect(
+      check(new Date(Date.now() + 60_000))
+    ).rejects.toMatchObject({ type: 'refresh_token' });
   });
 });

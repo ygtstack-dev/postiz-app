@@ -1,10 +1,9 @@
 import { FC, useCallback } from 'react';
 import useSWR from 'swr';
-import i18next from 'i18next';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
-import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 import {
+  formatDate,
   formatMetric,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
@@ -50,12 +49,6 @@ const useChannelVideos = (integrationId: string, days: number) => {
     }
   );
 };
-
-const formatDate = (date: string) =>
-  new Intl.DateTimeFormat(i18next.resolvedLanguage, {
-    dateStyle: 'medium',
-    timeZone: getTimezone(),
-  }).format(new Date(date));
 
 // The videos of the period as the platform lists them, published from Postiz
 // or not, newest first

@@ -4,6 +4,7 @@ import {
   AutomationComment,
   AutomationEvent,
   AutomationWebhookRequest,
+  ChannelVideo,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
@@ -15,6 +16,7 @@ import dayjs from 'dayjs';
 import {
   BadBody,
   Disconnect,
+  MAX_CHANNEL_VIDEOS,
   SocialAbstract,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
@@ -32,6 +34,7 @@ import {
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import { chunk } from 'lodash';
 
 @Rules(
   [
@@ -492,6 +495,19 @@ export class InstagramProvider
       picture: information.picture,
       username: information.username,
     };
+  }
+
+  async checkChannel(
+    token: string,
+    integration: Integration,
+    type = 'graph.facebook.com'
+  ) {
+    const [accessToken] = token.split('___');
+    await this.fetch(
+      `https://${type}/${META_GRAPH_API_VERSION}/${integration.internalId}?fields=id&access_token=${accessToken}`,
+      undefined,
+      'check channel'
+    );
   }
 
   async generateAuthUrl() {
@@ -1690,6 +1706,69 @@ export class InstagramProvider
       duration: audio.duration_in_ms || 0,
       previewUrl: audio.download_url || '',
     }));
+  }
+
+  // The videos of the account, newest first
+  async channelVideos(
+    id: string,
+    token: string,
+    days: number,
+    type = 'graph.facebook.com'
+  ): Promise<ChannelVideo[]> {
+    const [accessToken] = token.split('___');
+    const media: any[] = [];
+    let url = `https://${type}/${META_GRAPH_API_VERSION}/${id}/media?fields=id,caption,media_type,permalink,thumbnail_url,timestamp,like_count,comments_count&since=${dayjs()
+      .subtract(days, 'day')
+      .unix()}&limit=100&access_token=${accessToken}`;
+
+    while (url && media.length < MAX_CHANNEL_VIDEOS) {
+      const { data, paging } = await (
+        await this.fetch(url, undefined, 'media list')
+      ).json();
+      media.push(
+        ...(data || []).filter((item: any) => item.media_type === 'VIDEO')
+      );
+      url = paging?.next || '';
+    }
+
+    const videos: ChannelVideo[] = [];
+    for (const page of chunk(media.slice(0, MAX_CHANNEL_VIDEOS), 10)) {
+      videos.push(
+        ...(await Promise.all(
+          page.map((video) => this.channelVideo(accessToken, video, type))
+        ))
+      );
+    }
+    return videos;
+  }
+
+  private async channelVideo(
+    accessToken: string,
+    video: any,
+    type: string
+  ): Promise<ChannelVideo> {
+    // a video without insights keeps its place in the list
+    const { data } = await fetch(
+      `https://${type}/${META_GRAPH_API_VERSION}/${video.id}/insights?metric=views,shares&access_token=${accessToken}`
+    )
+      .then((res) => res.json())
+      .catch(() => ({}));
+    const insight = (name: string) =>
+      data?.find((metric: any) => metric.name === name)?.values?.[0]?.value ??
+      null;
+
+    return {
+      id: String(video.id),
+      title: [...(video.caption || '')].slice(0, 150).join(''),
+      create_time: dayjs(video.timestamp).toISOString(),
+      duration: null,
+      share_url: video.permalink || null,
+      cover_image_url: video.thumbnail_url || null,
+      view_count: insight('views'),
+      like_count: video.like_count ?? null,
+      comment_count: video.comments_count ?? null,
+      share_count: insight('shares'),
+    };
   }
 
   async postAnalytics(

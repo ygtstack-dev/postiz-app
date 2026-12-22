@@ -14,6 +14,8 @@ import { Select } from '@gitroom/react/form/select';
 import { PickPlatforms } from '@gitroom/frontend/components/launches/helpers/pick.platform.component';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import clsx from 'clsx';
+import copy from 'copy-to-clipboard';
+import { Checkbox } from '@gitroom/react/form/checkbox';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
@@ -116,7 +118,25 @@ const details = object().shape({
   name: string().required(),
   url: string().url().required(),
   integrations: array(),
+  events: array().min(1),
 });
+const getWebhookEvents = (t: (key: string, fallback: string) => string) => [
+  {
+    label: t('webhook_event_published', 'A post is published'),
+    value: 'post.published',
+  },
+  {
+    label: t('webhook_event_failed', 'A post could not be published'),
+    value: 'post.failed',
+  },
+  {
+    label: t(
+      'webhook_event_at_risk',
+      'A post due soon will probably fail (checked every hour, 6 hours ahead)'
+    ),
+    value: 'post.at_risk',
+  },
+];
 const getWebhookOptions = (t: (key: string, fallback: string) => string) => [
   {
     label: t('all_integrations', 'All integrations'),
@@ -127,6 +147,100 @@ const getWebhookOptions = (t: (key: string, fallback: string) => string) => [
     value: 'specific',
   },
 ];
+// The secret the deliveries are signed with, readable only when it is made
+const WebhookSecret: FC<{ data: any; reload: () => void }> = ({
+  data,
+  reload,
+}) => {
+  const fetch = useFetch();
+  const t = useT();
+  const toast = useToaster();
+  const [secret, setSecret] = useState('');
+  const [hasSecret, setHasSecret] = useState(!!data.hasSecret);
+  const [creating, setCreating] = useState(false);
+
+  const create = useCallback(async () => {
+    if (
+      hasSecret &&
+      !(await deleteDialog(
+        t(
+          'webhook_secret_replace',
+          'The current secret stops working. Your receiver needs the new one.'
+        ),
+        t('webhook_secret_replace_confirm', 'Create a new secret')
+      ))
+    ) {
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await fetch(`/webhooks/${data.id}/secret`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        throw new Error(String(res.status));
+      }
+      setSecret((await res.json()).secret);
+      setHasSecret(true);
+      reload();
+    } catch {
+      toast.show(
+        t('webhook_secret_error', 'The secret could not be created'),
+        'warning'
+      );
+    } finally {
+      setCreating(false);
+    }
+  }, [data, hasSecret, reload]);
+
+  const copySecret = useCallback(() => {
+    copy(secret);
+    toast.show(t('webhook_secret_copied', 'Secret copied'), 'success');
+  }, [secret]);
+
+  return (
+    <div className="flex flex-col gap-[8px] mt-[16px]">
+      <div className="text-[14px]">{t('webhook_secret', 'Signature')}</div>
+      <div className="text-[13px] text-textItemBlur">
+        {t(
+          'webhook_secret_description',
+          'With a secret every request carries the X-Postiz-Signature header, so your receiver knows it comes from Postiz. Published posts are then also sent again if your receiver does not answer.'
+        )}
+      </div>
+      {!!secret && (
+        <div className="flex items-center gap-[10px]">
+          <code className="flex-1 min-w-0 break-all text-[13px] p-[8px] rounded-[8px] bg-newBgLineColor">
+            {secret}
+          </code>
+          <Button type="button" onClick={copySecret}>
+            {t('copy', 'Copy')}
+          </Button>
+        </div>
+      )}
+      {!!secret && (
+        <div className="text-[13px] text-textItemBlur">
+          {t(
+            'webhook_secret_once',
+            'Copy it now, it will not be shown again.'
+          )}
+        </div>
+      )}
+      <div>
+        <Button
+          type="button"
+          secondary={true}
+          onClick={create}
+          disabled={creating}
+          loading={creating}
+        >
+          {hasSecret
+            ? t('webhook_secret_replace_confirm', 'Create a new secret')
+            : t('webhook_secret_create', 'Create a secret')}
+        </Button>
+      </div>
+    </div>
+  );
+};
 export const AddOrEditWebhook: FC<{
   data?: any;
   reload: () => void;
@@ -140,15 +254,31 @@ export const AddOrEditWebhook: FC<{
   );
   const modal = useModals();
   const toast = useToaster();
+  const [testing, setTesting] = useState(false);
   const form = useForm({
     resolver: yupResolver(details),
     values: {
       name: data?.name || '',
       url: data?.url || '',
       integrations: data?.integrations?.map((p: any) => p.integration) || [],
+      events: (data?.events || ['post.published']) as string[],
     },
   });
   const integrations = form.watch('integrations');
+  const events = form.watch('events') as string[];
+  const changeEvent = useCallback(
+    (event: string) => () => {
+      const events = form.getValues('events') as string[];
+      form.setValue(
+        'events',
+        events.includes(event)
+          ? events.filter((p) => p !== event)
+          : [...events, event],
+        { shouldValidate: true }
+      );
+    },
+    [form]
+  );
   const integration = useCallback(async () => {
     return (await fetch('/integrations/list')).json();
   }, []);
@@ -172,9 +302,23 @@ export const AddOrEditWebhook: FC<{
     refreshWhenHidden: false,
     refreshWhenOffline: false,
   });
+  // every other field is checked in the form, only the address can be refused
+  const refusal = useCallback(
+    (status: number | undefined, message: string) =>
+      toast.show(
+        status === 400
+          ? t(
+              'webhook_url_refused',
+              'The URL must be a public address that starts with https://'
+            )
+          : message,
+        'warning'
+      ),
+    [t]
+  );
   const callBack = useCallback(
     async (values: any) => {
-      await fetch('/webhooks', {
+      const res = await fetch('/webhooks', {
         method: data?.id ? 'PUT' : 'POST',
         body: JSON.stringify({
           ...(data?.id
@@ -184,23 +328,34 @@ export const AddOrEditWebhook: FC<{
             : {}),
           ...values,
         }),
-      });
+      }).catch(() => null);
+      if (!res?.ok) {
+        refusal(
+          res?.status,
+          t('webhook_save_error', 'The webhook could not be saved')
+        );
+        return;
+      }
       toast.show(
         data?.id
           ? t('webhook_updated_successfully', 'Webhook updated successfully')
           : t('webhook_added_successfully', 'Webhook added successfully'),
         'success'
       );
-      modal.closeAll();
+      modal.closeCurrent();
       reload();
     },
-    [data, integrations]
+    [data, integrations, refusal]
   );
   const sendTest = useCallback(async () => {
-    const url = form.getValues('url');
-    toast.show(t('webhook_sent', 'Webhook send'), 'success');
+    const query = new URLSearchParams({
+      url: form.getValues('url'),
+      // a saved webhook signs its test like its other requests
+      ...(data?.id ? { id: data.id } : {}),
+    });
+    setTesting(true);
     try {
-      await fetch(`/webhooks/send?url=${encodeURIComponent(url)}`, {
+      const res = await fetch(`/webhooks/send?${query}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -235,11 +390,22 @@ export const AddOrEditWebhook: FC<{
             },
           },
         ]),
-      });
-    } catch (e: any) {
-      /** empty **/
+      }).catch(() => null);
+      const { send } = res?.ok
+        ? await res.json().catch(() => ({}))
+        : { send: false };
+      if (!send) {
+        refusal(
+          res?.status,
+          t('webhook_test_error', 'The test could not be sent')
+        );
+        return;
+      }
+      toast.show(t('webhook_sent', 'Webhook send'), 'success');
+    } finally {
+      setTesting(false);
     }
-  }, []);
+  }, [data, refusal]);
 
   return (
     <FormProvider {...form}>
@@ -280,11 +446,29 @@ export const AddOrEditWebhook: FC<{
                 isMain={true}
               />
             )}
+            <div className="flex flex-col gap-[10px] mt-[16px]">
+              <div className="text-[14px]">
+                {t('webhook_events', 'Send when')}
+              </div>
+              {getWebhookEvents(t).map((event) => (
+                <Checkbox
+                  key={event.value}
+                  disableForm={true}
+                  name={event.value}
+                  label={event.label}
+                  checked={events.includes(event.value)}
+                  onChange={changeEvent(event.value)}
+                />
+              ))}
+            </div>
+            {!!data?.id && <WebhookSecret data={data} reload={reload} />}
             <div className="flex gap-[10px]">
               <Button
                 type="submit"
                 className="mt-[24px]"
+                loading={form.formState.isSubmitting}
                 disabled={
+                  form.formState.isSubmitting ||
                   !form.formState.isValid ||
                   (allIntegrations.value === 'specific' &&
                     !integrations?.length)
@@ -297,7 +481,9 @@ export const AddOrEditWebhook: FC<{
                 secondary={true}
                 className="mt-[24px]"
                 onClick={sendTest}
+                loading={testing}
                 disabled={
+                  testing ||
                   !form.formState.isValid ||
                   (allIntegrations.value === 'specific' &&
                     !integrations?.length)

@@ -45,12 +45,13 @@ const MEDIA_LOCK_POLL = 50;
 const CLEANUP_PAUSE = 100;
 
 // published: the posts using the file were published, deleted: they were all
-// deleted, detached: an edit took it out of its post, unattached: no post
-// ever used it
+// deleted, detached: an edit took it out of its post, removed: it was deleted
+// from the media library, unattached: no post ever used it
 const CLEANUP_KINDS = [
   'published',
   'deleted',
   'detached',
+  'removed',
   'unattached',
 ] as const;
 type CleanupKind = (typeof CLEANUP_KINDS)[number];
@@ -60,15 +61,23 @@ type CleanupMedia = {
   path: string;
   createdAt: Date;
   detachedAt: Date | null;
+  deletedAt: Date | null;
 };
 
 type MediaUse = {
+  group: string;
+  parentPostId: string | null;
+  delay: number;
   state: State;
   publishDate: Date;
   publishedAt: Date | null;
   deletedAt: Date | null;
   intervalInDays: number | null;
 };
+
+// the live posts by their group: the first one and the minutes the comments
+// wait in all
+type Threads = Map<string, { first?: MediaUse; delay: number }>;
 
 // What every upload is normalized to before a provider ever sees it. The
 // service applies exactly these, so a platform-specific need belongs in the
@@ -292,7 +301,8 @@ export class MediaService {
   }
 
   // each file under the lock a save of the posts takes too, a file it can't
-  // lock waits for the next run
+  // lock waits for the next run. The choice of the organization is read again
+  // for each file, a long run stops once the cleanup is turned off.
   private async cleanupOrganizationMedia(
     org: string,
     days: number,
@@ -309,7 +319,16 @@ export class MediaService {
         continue;
       }
       try {
-        const freed = await this.cleanupFile(org, media, days, unattached);
+        const cleanup = await this.getCleanup(org);
+        if (!cleanup.enabled) {
+          break;
+        }
+        const freed = await this.cleanupFile(
+          org,
+          media,
+          cleanup.days,
+          cleanup.unattached
+        );
         if (freed !== null) {
           deleted++;
           bytes += freed;
@@ -335,24 +354,29 @@ export class MediaService {
     const {
       media: current,
       posts,
-      templates,
+      elsewhere,
+      threads: threadPosts,
+      kept,
     } = await this._mediaRepository.mediaUses(org, media);
-    if (!current || current.deletedAt || templates) {
+    const threads: Threads = new Map();
+    threadPosts.forEach((post) => this.addToThread(threads, post));
+    if (
+      !current ||
+      kept ||
+      elsewhere.some((post) => this.waits(this.asPublished(post, threads)))
+    ) {
       return null;
     }
     const kind = this.cleanupKind(
-      {
-        ...media,
-        createdAt: current.createdAt,
-        detachedAt: current.detachedAt,
-      },
-      posts,
+      { ...media, ...current },
+      posts.map((post) => this.asPublished(post, threads)),
       days
     );
     if (
       !kind ||
       (kind === 'unattached' && !unattached) ||
-      !(await this._mediaRepository.softDeleteCleanedMedia(org, media.id))
+      (!current.deletedAt &&
+        !(await this._mediaRepository.softDeleteCleanedMedia(org, media.id)))
     ) {
       return null;
     }
@@ -369,11 +393,20 @@ export class MediaService {
   }
 
   // The files of the organization its posts no longer need, with why, the
-  // posts read once a page for all of them
+  // posts read once a page for all of them. A media that is already deleted
+  // counts while its file is there, a storage has to be able to tell that.
   private async cleanableMedia(org: string, days: number) {
-    const candidates = (
-      await this._mediaRepository.cleanupCandidates(org)
-    ).filter((media) => this.storage.isStoredUrl(media.path));
+    const candidates = [];
+    const library = await this._mediaRepository.cleanupCandidates(org);
+    for (const media of library) {
+      if (
+        this.storage.isStoredUrl(media.path) &&
+        (!media.deletedAt ||
+          (await this.storage.fileSize?.(media.path).catch(() => undefined)))
+      ) {
+        candidates.push(media);
+      }
+    }
     if (!candidates.length) {
       return [];
     }
@@ -383,6 +416,7 @@ export class MediaService {
     const uses = new Map(
       candidates.map((media) => [media.id, [] as MediaUse[]])
     );
+    const threads: Threads = new Map();
 
     let cursor: string | undefined;
     do {
@@ -391,13 +425,10 @@ export class MediaService {
         CLEANUP_POSTS_PAGE,
         cursor
       );
-      for (const post of posts) {
+      for (const { image, settings, content, ...post } of posts) {
+        this.addToThread(threads, post);
         for (const media of candidates) {
-          if (
-            [post.image, post.settings, post.content].some((text) =>
-              named(media, text)
-            )
-          ) {
+          if ([image, settings, content].some((text) => named(media, text))) {
             uses.get(media.id)!.push(post);
           }
         }
@@ -408,13 +439,26 @@ export class MediaService {
           : undefined;
     } while (cursor);
 
-    const templates = await this._mediaRepository.organizationTemplates(org);
+    const keepers = await this._mediaRepository.organizationKeepers(org);
+    // a cover stays as long as a video of the library has it
+    const covers = new Set(
+      library
+        .filter((media) => !media.deletedAt && media.thumbnail !== media.path)
+        .map((media) => media.thumbnail)
+    );
     const cleanable: (CleanupMedia & { bytes: number; kind: CleanupKind })[] =
       [];
     for (const media of candidates) {
-      const kind = templates.some((text) => named(media, text))
-        ? null
-        : this.cleanupKind(media, uses.get(media.id)!, days);
+      const kind =
+        covers.has(media.path) || keepers.some((text) => named(media, text))
+          ? null
+          : this.cleanupKind(
+              media,
+              uses
+                .get(media.id)!
+                .map((post) => this.asPublished(post, threads)),
+              days
+            );
       if (!kind) {
         continue;
       }
@@ -427,6 +471,7 @@ export class MediaService {
         path: media.path,
         createdAt: media.createdAt,
         detachedAt: media.detachedAt,
+        deletedAt: media.deletedAt,
         bytes: size ?? media.fileSize,
         kind,
       });
@@ -435,23 +480,57 @@ export class MediaService {
     return cleanable;
   }
 
+  private addToThread(threads: Threads, post: MediaUse) {
+    if (post.deletedAt) {
+      return;
+    }
+    const thread = threads.get(post.group) || { delay: 0 };
+    threads.set(post.group, {
+      first: post.parentPostId ? thread.first : post,
+      delay: thread.delay + Math.max(0, post.delay),
+    });
+  }
+
+  // A comment goes out with the first post of its thread, whatever its own
+  // state says: a requeue and a move change only the first post, and a
+  // platform without comments leaves them in the queue. Every comment can wait
+  // some minutes for its turn, the whole thread is over after all of them.
+  private asPublished(post: MediaUse, threads: Threads) {
+    const thread = post.parentPostId ? threads.get(post.group) : undefined;
+    if (!thread?.first) {
+      return post;
+    }
+    const { publishedAt, publishDate } = thread.first;
+    return {
+      ...thread.first,
+      publishedAt: new Date(
+        (publishedAt || publishDate).getTime() + thread.delay * 60 * 1000
+      ),
+      deletedAt: post.deletedAt,
+    };
+  }
+
+  private waits(post: MediaUse) {
+    return (
+      !post.deletedAt &&
+      (post.state !== 'PUBLISHED' ||
+        !!post.intervalInDays ||
+        // a comment whose delay is not over yet
+        (!!post.publishedAt && post.publishedAt > new Date()))
+    );
+  }
+
   // Why a file can go, or null while it can't. A live post that waits in the
   // queue, failed, is a draft or repeats keeps it (a template too, checked by
   // the callers). Otherwise the days count from the last publish, the last
-  // deletion of a post or the edit that took the file out of a post; an
-  // upload no post ever used counts from its upload.
+  // deletion of a post or of the media, or the edit that took the file out of
+  // a post; an upload no post ever used counts from its upload.
   private cleanupKind(
     media: CleanupMedia,
     posts: MediaUse[],
     days: number
   ): CleanupKind | null {
-    if (
-      posts.some(
-        (post) =>
-          !post.deletedAt &&
-          (post.state !== 'PUBLISHED' || !!post.intervalInDays)
-      )
-    ) {
+    if (posts.some((post) => this.waits(post))) {
       return null;
     }
 
@@ -460,6 +539,7 @@ export class MediaService {
         (post) => post.deletedAt || post.publishedAt || post.publishDate
       ),
       ...(media.detachedAt ? [media.detachedAt] : []),
+      ...(media.deletedAt ? [media.deletedAt] : []),
     ].map((moment) => moment.getTime());
     const last = moments.length
       ? Math.max(...moments)
@@ -468,6 +548,9 @@ export class MediaService {
       return null;
     }
 
+    if (media.deletedAt) {
+      return 'removed';
+    }
     if (posts.some((post) => !post.deletedAt)) {
       return 'published';
     }

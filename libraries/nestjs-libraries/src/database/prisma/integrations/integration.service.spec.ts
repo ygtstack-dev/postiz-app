@@ -115,6 +115,7 @@ describe('IntegrationService.uploadCaptions', () => {
     await service.uploadCaptions('channel-1', 'video-1', captions);
 
     expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.refresh).toHaveBeenCalledWith(expect.anything(), '', true);
     expect(provider.uploadCaptions.mock.calls[0][0]).toBe('fresh');
   });
 
@@ -366,6 +367,7 @@ describe('IntegrationService.channelVideos', () => {
     await service.channelVideos('org-1', 'channel-1', 7);
 
     expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.refresh).toHaveBeenCalledWith(expect.anything(), '', true);
     expect(provider.channelVideos).toHaveBeenCalledWith('open-id', 'fresh', 7);
   });
 
@@ -388,6 +390,7 @@ describe('IntegrationService.channelVideos', () => {
       videos
     );
     expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.refresh).toHaveBeenCalledWith(expect.anything(), '', true);
     expect(provider.channelVideos).toHaveBeenLastCalledWith(
       'open-id',
       'fresh',
@@ -419,5 +422,73 @@ describe('IntegrationService.channelVideos', () => {
       expect.objectContaining({ code: 'rate_limited' })
     );
     expect(redis.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('IntegrationService.channelProblem', () => {
+  const setup = (
+    integration: Record<string, any> | null,
+    checkChannel?: jest.Mock
+  ) => {
+    const refresh = { refresh: jest.fn() };
+    const service = new IntegrationService(
+      {
+        getActiveIntegrationById: jest.fn().mockResolvedValue(
+          integration && {
+            id: 'channel-1',
+            providerIdentifier: 'youtube',
+            token: 'stored',
+            ...integration,
+          }
+        ),
+      } as any,
+      {} as any,
+      { getSocialIntegration: () => ({ checkChannel }) } as any,
+      {} as any,
+      refresh as any,
+      {} as any,
+      {} as any
+    );
+    return { service, refresh };
+  };
+
+  it.each([
+    ['is gone', null, 'no longer connected'],
+    ['is disabled', { disabled: true }, 'disabled'],
+    ['waits for a reconnect', { refreshNeeded: true }, 'reconnected'],
+    ['was never finished', { inBetweenSteps: true }, 'reconnected'],
+  ])('names a channel that %s without asking', async (_name, row, text) => {
+    const check = jest.fn();
+    const { service } = setup(row, check);
+
+    expect(await service.channelProblem('org-1', 'channel-1')).toContain(text);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('names a channel the platform refuses and leaves it as it is', async () => {
+    const check = jest.fn().mockRejectedValue(new RefreshToken('', '{}', ''));
+    const { service, refresh } = setup({}, check);
+
+    expect(await service.channelProblem('org-1', 'channel-1')).toContain(
+      'no longer accepts'
+    );
+    expect(check).toHaveBeenCalledWith(
+      'stored',
+      expect.objectContaining({ id: 'channel-1' })
+    );
+    expect(refresh.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the network failed', new TypeError('fetch failed')],
+    ['the platform had an error', new BadBody('', '{}', '')],
+  ])('says nothing when %s', async (_name, err) => {
+    const { service } = setup({}, jest.fn().mockRejectedValue(err));
+    expect(await service.channelProblem('org-1', 'channel-1')).toBeUndefined();
+  });
+
+  it('says nothing for a platform that cannot be asked', async () => {
+    const { service } = setup({});
+    expect(await service.channelProblem('org-1', 'channel-1')).toBeUndefined();
   });
 });

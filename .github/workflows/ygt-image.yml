@@ -15,7 +15,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # the backend tests need 2.8 GB, a small machine gives node 2 GB
+      NODE_OPTIONS: '--max-old-space-size=4096'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: library tests
+            command: pnpm exec jest -c libraries/nestjs-libraries/jest.config.js
+          - name: backend tests
+            command: pnpm exec jest -c apps/backend/jest.config.js
+          - name: frontend types
+            command: pnpm exec tsc --noEmit -p apps/frontend/tsconfig.json
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: |
+          npm install --global pnpm@10.6.1
+          pnpm install --frozen-lockfile
+
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.command }}
+
   image:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

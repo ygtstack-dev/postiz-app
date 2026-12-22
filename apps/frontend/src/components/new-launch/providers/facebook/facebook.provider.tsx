@@ -53,6 +53,8 @@ export const FacebookSettings = () => {
   const hasMedia = !!value?.some((p) => !!p.image?.length);
   const presetAvailable = postCurrentType !== 'story' && !hasMedia;
   const selectedBg = getPresetBackground(preset);
+  // captions stay when the video is replaced, they are checked with the post
+  const captions = watch('captions');
 
   // Clear any selected background when it can no longer apply (story / media),
   // so a stray combination never reaches the provider.
@@ -114,7 +116,9 @@ export const FacebookSettings = () => {
               </option>
             ))}
           </Select>
-          {hasMedia && <SrtCaptions languagePlaceholder="tr_TR" />}
+          {(hasMedia || !!captions) && (
+            <SrtCaptions languagePlaceholder="tr_TR" />
+          )}
         </>
       )}
 

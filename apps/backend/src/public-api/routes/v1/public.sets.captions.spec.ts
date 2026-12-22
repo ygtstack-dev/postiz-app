@@ -17,6 +17,7 @@ import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integration
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
+import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 
 jest.mock(
@@ -66,6 +67,10 @@ jest.mock(
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service',
   () => ({ SubscriptionService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service',
+  () => ({ PostMetricsService: class {} })
 );
 jest.mock('@gitroom/nestjs-libraries/upload/multer.stream.engine', () => ({
   streamUploadOptions: () => ({}),
@@ -119,6 +124,18 @@ describe('Public API sets, captions and channel videos', () => {
   }[];
   const uploadCaptions = jest.fn();
   const channelVideos = jest.fn();
+  const metrics = {
+    compare: jest.fn(),
+    bestTimes: jest.fn(),
+    history: jest.fn(),
+  };
+  const posts = {
+    mapTypeToPost: jest.fn(),
+    validatePosts: jest.fn(),
+    createPost: jest.fn(),
+    createPostOnce: jest.fn(),
+    movePost: jest.fn(),
+  };
 
   beforeEach(async () => {
     stored = [
@@ -132,6 +149,12 @@ describe('Public API sets, captions and channel videos', () => {
     ];
     uploadCaptions.mockReset().mockResolvedValue({ result: true });
     channelVideos.mockReset().mockResolvedValue([{ id: '730' }]);
+    Object.values(metrics).forEach((mock) => mock.mockReset().mockReturnValue([]));
+    posts.mapTypeToPost.mockReset().mockImplementation(async (body) => body);
+    posts.validatePosts.mockReset().mockResolvedValue([]);
+    posts.createPost.mockReset().mockResolvedValue([{ postId: 'post-1' }]);
+    posts.createPostOnce.mockReset();
+    posts.movePost.mockReset().mockResolvedValue({ id: 'post-1' });
 
     // the sets of both organizations, filtered the way Prisma filters them
     const matches = (where: any) => (set: any) =>
@@ -169,11 +192,15 @@ describe('Public API sets, captions and channel videos', () => {
         {
           provide: SetsService,
           useValue: new SetsService(
-            new SetsRepository({ model: { sets } } as any)
+            new SetsRepository({ model: { sets } } as any),
+            {
+              holdMediaCleanup: (_org: string, run: () => unknown) => run(),
+            } as any
           ),
         },
-        { provide: PostsService, useValue: { uploadCaptions } },
+        { provide: PostsService, useValue: { uploadCaptions, ...posts } },
         { provide: IntegrationService, useValue: { channelVideos } },
+        { provide: PostMetricsService, useValue: metrics },
         {
           provide: OrganizationService,
           useValue: {
@@ -360,5 +387,142 @@ describe('Public API sets, captions and channel videos', () => {
 
     expect(res.status).toBe(400);
     expect(uploadCaptions).not.toHaveBeenCalled();
+  });
+
+  const episode = {
+    type: 'schedule',
+    date: '2027-01-01T18:00:00.000Z',
+    posts: [
+      {
+        integration: { id: 'ch-1' },
+        value: [{ content: '', image: [] as object[] }],
+        settings: { title: 'Bölüm' },
+      },
+    ],
+  };
+  const save = (body: object, headers: Record<string, string> = {}) =>
+    fetch(`${base}/posts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'key-a',
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+
+  it('creates a post with the settings of a set of the organization', async () => {
+    stored[0].content = JSON.stringify({
+      posts: [{ integration: { id: 'ch-1' }, settings: { type: 'public' } }],
+    });
+
+    const res = await save({ ...episode, setId: 'set-a' });
+
+    expect(res.status).toBe(201);
+    const [org, body] = posts.createPost.mock.calls[0];
+    expect(org).toBe('org-a');
+    expect(body.posts[0].settings).toEqual({ type: 'public', title: 'Bölüm' });
+    expect(body).not.toHaveProperty('setId');
+    expect(body).toMatchObject({ tags: [], shortLink: false });
+  });
+
+  it('creates nothing with a set of another organization', async () => {
+    const res = await save({ ...episode, setId: 'set-b' });
+
+    expect(res.status).toBe(404);
+    expect((await res.json()).code).toBe('set_not_found');
+    expect(posts.createPost).not.toHaveBeenCalled();
+  });
+
+  it('creates once per idempotency key and says when it repeats an answer', async () => {
+    posts.createPostOnce
+      .mockImplementationOnce(async (_org, _key, _request, create) => ({
+        posts: await create('batch-1'),
+        replayed: false,
+      }))
+      .mockResolvedValueOnce({ posts: [{ postId: 'post-1' }], replayed: true });
+
+    const first = await save(episode, { 'Idempotency-Key': 'episode-1' });
+    const second = await save(episode, { 'Idempotency-Key': 'episode-1' });
+
+    expect(posts.createPostOnce.mock.calls[0].slice(0, 3)).toEqual([
+      'org-a',
+      'episode-1',
+      episode,
+    ]);
+    expect(posts.createPost).toHaveBeenCalledTimes(1);
+    expect(posts.createPost.mock.calls[0]).toContain('batch-1');
+    expect(first.headers.get('idempotent-replayed')).toBeNull();
+    expect(second.headers.get('idempotent-replayed')).toBe('true');
+    expect(await second.json()).toEqual(await first.json());
+  });
+
+  it('looks for the tags of the set when it finds an interrupted request', async () => {
+    stored.push({
+      id: 'set-tags',
+      organizationId: 'org-a',
+      name: 'Haber',
+      content: JSON.stringify({
+        tags: [{ value: 'news', label: 'news' }],
+        posts: episode.posts,
+      }),
+    });
+    posts.createPostOnce.mockImplementationOnce(
+      async (_org, _key, _request, _create, requestTags) => ({
+        posts: await requestTags(),
+        replayed: true,
+      })
+    );
+
+    const res = await save(
+      { ...episode, setId: 'set-tags' },
+      { 'Idempotency-Key': 'episode-2' }
+    );
+
+    expect(await res.json()).toEqual([{ value: 'news', label: 'news' }]);
+  });
+
+  it('moves a post of the organization of the key to a real date', async () => {
+    const move = (date: unknown, key?: string) =>
+      call(
+        '/posts/post-1/date',
+        { method: 'PUT', body: JSON.stringify({ date }) },
+        key
+      );
+
+    expect((await move(episode.date)).status).toBe(401);
+    expect((await move('tomorrow', 'key-a')).status).toBe(400);
+    expect(posts.movePost).not.toHaveBeenCalled();
+
+    expect((await move(episode.date, 'key-a')).status).toBe(200);
+    expect(posts.movePost).toHaveBeenCalledWith(
+      'org-a',
+      'post-1',
+      episode.date
+    );
+  });
+
+  it('compares posts only at an age that is kept, in a real time zone', async () => {
+    const status = async (path: string) =>
+      (await call(`/analytics/${path}`, {}, 'key-a')).status;
+
+    expect(await status('ch-1/compare')).toBe(200);
+    expect(await status('ch-1/compare?hours=72')).toBe(200);
+    expect(metrics.compare.mock.calls).toEqual([
+      ['org-a', 'ch-1', 24],
+      ['org-a', 'ch-1', 72],
+    ]);
+    expect(await status('ch-1/compare?hours=25')).toBe(400);
+
+    expect(await status('ch-1/best-times?timezone=Europe/Istanbul')).toBe(200);
+    expect(metrics.bestTimes).toHaveBeenCalledWith(
+      'org-a',
+      'ch-1',
+      'Europe/Istanbul'
+    );
+    expect(await status('ch-1/best-times?timezone=Mars')).toBe(400);
+
+    expect(await status('post/post-1/history')).toBe(200);
+    expect(metrics.history).toHaveBeenCalledWith('org-a', 'post-1');
   });
 });

@@ -1,6 +1,7 @@
 import {
   AnalyticsData,
   AuthTokenDetails,
+  ChannelVideo,
   PendingCheckResponse,
   PostDetails,
   PostResponse,
@@ -13,6 +14,7 @@ import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import {
   BadBody,
+  MAX_CHANNEL_VIDEOS,
   NotEnoughScopes,
   PublishedWithError,
   RefreshToken,
@@ -23,12 +25,15 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
+import duration from 'dayjs/plugin/duration';
 import { createReadStream, statSync } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 import { Tool } from '@gitroom/nestjs-libraries/integrations/tool.decorator';
+
+dayjs.extend(duration);
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -314,6 +319,20 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       picture: data?.picture || '',
       username: '',
     };
+  }
+
+  // The stored access token lives an hour, the refresh token is what expires
+  async checkChannel(accessToken: string, integration: Integration) {
+    const { client } = clientAndYoutube();
+    client.setCredentials({ refresh_token: integration.refreshToken });
+    try {
+      await client.refreshAccessToken();
+    } catch (err) {
+      if ((err as any)?.response?.data?.error === 'invalid_grant') {
+        throw new RefreshToken(this.identifier, '{}', '{}', 'invalid_grant');
+      }
+      throw err;
+    }
   }
 
   async generateAuthUrl() {
@@ -624,7 +643,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     pendingData: {
       videoId?: string;
       processingSince?: number;
-    }
+    },
+    integration: Integration
   ): Promise<PendingCheckResponse> {
     const next = {
       ...pendingData,
@@ -640,11 +660,13 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     try {
       const { items } = await (
-        await this.fetch(
-          `https://www.googleapis.com/youtube/v3/videos?part=processingDetails&id=${next.videoId}`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
+        await this.withNewToken(accessToken, integration, (token) =>
+          this.fetch(
+            `https://www.googleapis.com/youtube/v3/videos?part=processingDetails&id=${next.videoId}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          )
         )
       ).json();
 
@@ -658,10 +680,6 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         return { status: 'ready', pendingData: next };
       }
     } catch (err) {
-      if (err instanceof RefreshToken) {
-        throw err;
-      }
-
       // the video is already live, never fail the post over this read: check
       // again later, the wait above bounds it
     }
@@ -698,53 +716,111 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     return playlists;
   }
 
+  // its failure says nothing about the token of the channel
+  private async thumbnailStream(url: string) {
+    try {
+      const { data } = await this.getSsrfSafeAxios()({
+        url,
+        method: 'GET',
+        responseType: 'stream',
+      });
+      return data;
+    } catch (err) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        '{}',
+        'Your video was uploaded to YouTube successfully, but we could not read the thumbnail. Set it manually in YouTube Studio.'
+      );
+    }
+  }
+
+  // For what is added to a video that is live: the token can run out during a
+  // long upload, and an error that asks for a new one would lose the video
+  private async withNewToken<T>(
+    accessToken: string,
+    integration: Integration,
+    call: (accessToken: string) => Promise<T>
+  ): Promise<T> {
+    try {
+      return await call(accessToken);
+    } catch (err) {
+      if (!(err instanceof RefreshToken)) {
+        throw err;
+      }
+      const refresh = await this.refreshToken(integration.refreshToken!).catch(
+        () => undefined
+      );
+      if (!refresh) {
+        throw err;
+      }
+      return call(refresh.accessToken);
+    }
+  }
+
   // The video is live at this point, so a playlist that is gone or refused
   // never fails the post. Looking the video up first keeps a retried
-  // finalizePost from adding it twice.
+  // finalizePost from adding it twice. Returns what YouTube refused.
   private async youtubeAddToPlaylist(
     accessToken: string,
     videoId: string,
-    pendingData: { playlistId?: string; playlistPosition?: number }
-  ) {
+    pendingData: { playlistId?: string; playlistPosition?: number },
+    integration: Integration
+  ): Promise<string | undefined> {
     if (!pendingData.playlistId) {
       return;
     }
 
     try {
-      const { items } = await (
-        await this.fetch(
-          `https://www.googleapis.com/youtube/v3/playlistItems?part=id&playlistId=${encodeURIComponent(
-            pendingData.playlistId
-          )}&videoId=${videoId}`,
-          {
-            headers: { Authorization: `Bearer ${accessToken}` },
-          }
-        )
-      ).json();
+      await this.withNewToken(accessToken, integration, async (token) => {
+        const { items } = await (
+          await this.fetch(
+            `https://www.googleapis.com/youtube/v3/playlistItems?part=id&playlistId=${encodeURIComponent(
+              pendingData.playlistId
+            )}&videoId=${videoId}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
+          )
+        ).json();
 
-      if (items?.length) {
-        return;
-      }
-
-      await this.fetch(
-        'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': 'application/json; charset=UTF-8',
-          },
-          body: JSON.stringify({
-            snippet: {
-              playlistId: pendingData.playlistId,
-              ...(typeof pendingData.playlistPosition === 'number'
-                ? { position: pendingData.playlistPosition }
-                : {}),
-              resourceId: { kind: 'youtube#video', videoId },
-            },
-          }),
+        if (items?.length) {
+          return;
         }
-      );
+
+        const insert = (position?: number) =>
+          this.fetch(
+            'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet',
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'application/json; charset=UTF-8',
+              },
+              body: JSON.stringify({
+                snippet: {
+                  playlistId: pendingData.playlistId,
+                  ...(typeof position === 'number' ? { position } : {}),
+                  resourceId: { kind: 'youtube#video', videoId },
+                },
+              }),
+            }
+          );
+
+        try {
+          await insert(pendingData.playlistPosition);
+        } catch (err) {
+          // the playlist is sorted by date or views and takes no position
+          if (
+            !String((err as any)?.details?.[0]?.json).includes(
+              'manualSortRequired'
+            )
+          ) {
+            throw err;
+          }
+          await insert();
+        }
+      });
     } catch (err) {
       console.warn('YouTube did not add the video to the playlist', {
         videoId,
@@ -752,6 +828,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         youtube: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the playlist';
     }
   }
 
@@ -819,6 +896,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   // The video is live at this point, so captions that are refused never fail
   // the post. A retried finalizePost finds its own track and adds no second one.
+  // Returns what YouTube refused.
   private async youtubeAddCaptions(
     accessToken: string,
     videoId: string,
@@ -828,21 +906,23 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       captionsName?: string;
     },
     integration: Integration
-  ) {
+  ): Promise<string | undefined> {
     if (!pendingData.captions || !pendingData.captionsLanguage) {
       return;
     }
 
     try {
-      await this.uploadCaptions(
-        accessToken,
-        videoId,
-        {
-          srt: pendingData.captions,
-          language: pendingData.captionsLanguage,
-          name: pendingData.captionsName,
-        },
-        integration
+      await this.withNewToken(accessToken, integration, (token) =>
+        this.uploadCaptions(
+          token,
+          videoId,
+          {
+            srt: pendingData.captions!,
+            language: pendingData.captionsLanguage!,
+            name: pendingData.captionsName,
+          },
+          integration
+        )
       );
     } catch (err) {
       console.warn('YouTube did not add the captions to the video', {
@@ -851,6 +931,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         youtube: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the captions';
     }
   }
 
@@ -991,7 +1072,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PendingCheckResponse> {
     // the upload is done, only the thumbnail is waiting for processing
     if (pendingData.videoId) {
-      return this.youtubeProcessingStatus(accessToken, pendingData);
+      return this.youtubeProcessingStatus(
+        accessToken,
+        pendingData,
+        integration
+      );
     }
 
     let probe: { videoId: string } | { uploadedBytes: number };
@@ -1013,10 +1098,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     // the upload completed: the video exists, only the thumbnail may be left
     if ('videoId' in probe) {
       if (pendingData.thumbnail) {
-        return this.youtubeProcessingStatus(accessToken, {
-          ...pendingData,
-          videoId: probe.videoId,
-        });
+        return this.youtubeProcessingStatus(
+          accessToken,
+          {
+            ...pendingData,
+            videoId: probe.videoId,
+          },
+          integration
+        );
       }
 
       // the playlist and the captions are left to finalizePost
@@ -1180,58 +1269,68 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
 
-    await this.youtubeAddToPlaylist(accessToken, videoId, pendingData);
-    await this.youtubeAddCaptions(
-      accessToken,
-      videoId,
-      pendingData,
-      integration
-    );
+    const note = this.refusedNote('YouTube', [
+      await this.youtubeAddToPlaylist(
+        accessToken,
+        videoId,
+        pendingData,
+        integration
+      ),
+      await this.youtubeAddCaptions(
+        accessToken,
+        videoId,
+        pendingData,
+        integration
+      ),
+    ]);
 
     if (pendingData.thumbnail) {
-      const { client, youtube } = clientAndYoutube();
-      client.setCredentials({ access_token: accessToken });
-      const youtubeClient = youtube(client);
-
       try {
-        await this.runInConcurrent(async () => {
-          try {
-            return await youtubeClient.thumbnails.set({
-              videoId,
-              media: {
-                body: (
-                  await this.getSsrfSafeAxios()({
-                    url: pendingData.thumbnail,
-                    method: 'GET',
-                    responseType: 'stream',
-                  })
-                ).data,
-              },
-            });
-          } catch (err: any) {
-            const data = err?.response?.data;
-            console.error(
-              'YouTube thumbnail set failed:',
-              videoId,
-              err?.response?.status,
-              typeof data?.pipe === 'function'
-                ? err?.message
-                : JSON.stringify(data || err?.message || {})
-            );
-            throw err;
-          }
+        await this.withNewToken(accessToken, integration, (token) => {
+          const { client, youtube } = clientAndYoutube();
+          client.setCredentials({ access_token: token });
+          const youtubeClient = youtube(client);
+
+          return this.runInConcurrent(async () => {
+            try {
+              return await youtubeClient.thumbnails.set({
+                videoId,
+                media: {
+                  body: await this.thumbnailStream(pendingData.thumbnail),
+                },
+              });
+            } catch (err: any) {
+              const data = err?.response?.data;
+              console.error(
+                'YouTube thumbnail set failed:',
+                videoId,
+                err?.response?.status,
+                typeof data?.pipe === 'function'
+                  ? err?.message
+                  : JSON.stringify(data || err?.message || {})
+              );
+              throw err;
+            }
+          });
         });
       } catch (err) {
         // the video is already live: a rejected thumbnail must not lose its id
-        // and URL (a token problem is left to the refresh + retry path, the
-        // thumbnail call is idempotent)
-        if (err instanceof BadBody && pendingData.postDbId) {
+        // and URL
+        const expired = err instanceof RefreshToken;
+        if ((err instanceof BadBody || expired) && pendingData.postDbId) {
           throw new PublishedWithError(
             this.identifier,
             pendingData.postDbId,
             videoId,
             releaseURL,
-            err.message
+            [
+              expired
+                ? 'Your video was uploaded to YouTube successfully, but we could not set the thumbnail: please reconnect the channel.'
+                : err.message,
+              note,
+            ]
+              .filter(Boolean)
+              .join(' ')
           );
         }
         throw err;
@@ -1242,6 +1341,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       status: 'completed',
       postId: videoId,
       releaseURL,
+      note,
     };
   }
 
@@ -1301,6 +1401,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
             releaseURL: finalize.releaseURL,
             postId: finalize.postId,
             status: 'success',
+            note: finalize.note,
           },
         ];
       }
@@ -1360,7 +1461,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
       acc.push({
         label: 'Average View Duration',
-        average: true,
+        // seconds, average alone stands for a percentage
+        aggregation: 'average',
         data: mappedData?.map((p: any) => ({
           total: p.averageViewDuration,
           date: p.day,
@@ -1407,6 +1509,92 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     } catch (err) {
       return [];
     }
+  }
+
+  // The uploads of the channel, newest first, 50 a page as YouTube allows. A
+  // page whose oldest video is before the period ends the list.
+  async channelVideos(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ChannelVideo[]> {
+    const since = dayjs().subtract(days, 'day');
+    const read = async (path: string) =>
+      (
+        await this.fetch(`https://www.googleapis.com/youtube/v3/${path}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+      ).json();
+
+    const channel = await read('channels?part=contentDetails&mine=true');
+    const uploads =
+      channel.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+    if (!uploads) {
+      return [];
+    }
+
+    const videos: ChannelVideo[] = [];
+    let pageToken = '';
+    do {
+      const { items, nextPageToken } = await read(
+        `playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}${
+          pageToken ? `&pageToken=${pageToken}` : ''
+        }`
+      ).catch((err) => {
+        // the list of uploads only exists once there is an upload
+        if (JSON.stringify(err?.details || '').includes('playlistNotFound')) {
+          return {};
+        }
+        throw err;
+      });
+      const list: any[] = items || [];
+      if (!list.length) {
+        break;
+      }
+
+      const details = await read(
+        `videos?part=snippet,contentDetails,statistics,status&id=${list
+          .map((item) => item.contentDetails.videoId)
+          .join(',')}`
+      );
+      videos.push(
+        ...(details.items || [])
+          .filter(
+            (video: any) =>
+              video.status?.privacyStatus !== 'private' &&
+              !dayjs(video.snippet?.publishedAt).isBefore(since)
+          )
+          .map((video: any) => this.channelVideo(video))
+      );
+
+      const oldest =
+        list[list.length - 1].contentDetails.videoPublishedAt || undefined;
+      pageToken =
+        oldest && dayjs(oldest).isBefore(since) ? '' : nextPageToken || '';
+    } while (pageToken && videos.length < MAX_CHANNEL_VIDEOS);
+
+    return videos.slice(0, MAX_CHANNEL_VIDEOS);
+  }
+
+  private channelVideo(video: any): ChannelVideo {
+    // the counts come as texts, a count the owner hides is not there
+    const count = (value: unknown) =>
+      value === undefined ? null : Number(value);
+
+    return {
+      id: String(video.id),
+      title: [...(video.snippet?.title || '')].slice(0, 150).join(''),
+      create_time: video.snippet?.publishedAt || null,
+      duration:
+        dayjs.duration(video.contentDetails?.duration || 'PT0S').asSeconds() ||
+        null,
+      share_url: `https://www.youtube.com/watch?v=${video.id}`,
+      cover_image_url: video.snippet?.thumbnails?.medium?.url || null,
+      view_count: count(video.statistics?.viewCount),
+      like_count: count(video.statistics?.likeCount),
+      comment_count: count(video.statistics?.commentCount),
+      share_count: null,
+    };
   }
 
   async postAnalytics(

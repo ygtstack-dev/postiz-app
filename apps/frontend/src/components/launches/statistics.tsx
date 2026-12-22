@@ -15,6 +15,10 @@ import {
   metricTotal,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
+import {
+  PostHistory,
+  usePostHistory,
+} from '@gitroom/frontend/components/platform-analytics/analytics.post.history';
 import { BreakdownPanels } from '@gitroom/frontend/components/platform-analytics/analytics.breakdowns';
 import {
   AnalyticsChart,
@@ -58,6 +62,8 @@ export const StatisticsModal: FC<{
       refreshWhenOffline: false,
     }
   );
+
+  const { data: history } = usePostHistory(postId);
 
   const isMissing = analyticsData && !Array.isArray(analyticsData) && analyticsData.missing;
 
@@ -169,6 +175,8 @@ export const StatisticsModal: FC<{
             </div>
           )}
 
+          <PostHistory postId={postId} />
+
           {/* Short Links Statistics Section */}
           <div className="flex flex-col gap-[14px]">
             <h3 className="text-[18px] font-[500]">
@@ -198,7 +206,7 @@ export const StatisticsModal: FC<{
                       {p.original}
                     </div>
                     <div className="px-[12px] py-[10px] border-t border-newTableBorder text-end tabular-nums">
-                      {p.clicks}
+                      {formatMetric(Number(p.clicks) || 0, {}, false)}
                     </div>
                   </Fragment>
                 ))}
@@ -208,7 +216,8 @@ export const StatisticsModal: FC<{
 
           {/* No analytics available message */}
           {(!analyticsData || !Array.isArray(analyticsData) || analyticsData.length === 0) &&
-            (!statisticsData?.clicks || statisticsData.clicks.length === 0) && (
+            (!statisticsData?.clicks || statisticsData.clicks.length === 0) &&
+            history?.length === 0 && (
               <div className="text-center text-gray-400 py-[20px]">
                 {t('no_statistics_available', 'No statistics available for this post')}
               </div>

@@ -1,8 +1,15 @@
-import { IsDefined, IsOptional, IsString, Matches } from 'class-validator';
+import {
+  IsDefined,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
 
 export class UploadCaptionsDto {
   @IsDefined()
   @IsString()
+  @MaxLength(500_000)
   @Matches(/-->/, {
     message: 'Captions must be the text of an SRT file, with timings',
   })

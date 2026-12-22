@@ -7,6 +7,7 @@ import { useModals } from '@gitroom/frontend/components/layout/new-modal';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { Button } from '@gitroom/react/form/button';
 import { Input } from '@gitroom/react/form/input';
+import { readSrt } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 
 export const UploadCaptionsModal: FC<{
   postId: string;
@@ -26,11 +27,11 @@ export const UploadCaptionsModal: FC<{
     if (!selected) {
       return;
     }
-    setFile({ name: selected.name, text: await selected.text() });
+    setFile({ name: selected.name, text: await readSrt(selected) });
   }, []);
 
   const refusal = useCallback(
-    (answer: { code?: string; message?: string }) => {
+    (status: number, answer: { code?: string; message?: string }) => {
       switch (answer.code) {
         case 'post_not_found':
           return t('post_not_found', 'Post not found');
@@ -63,10 +64,15 @@ export const UploadCaptionsModal: FC<{
             (answer.message || '')
           );
         default:
-          return t(
-            'captions_invalid',
-            'Choose an .srt file and write the language as a code such as tr or tr_TR'
-          );
+          return status === 400
+            ? t(
+                'captions_invalid',
+                'Choose an .srt file and write the language as a code such as tr or tr_TR'
+              )
+            : t(
+                'captions_upload_failed',
+                'The captions could not be uploaded'
+              );
       }
     },
     [t]
@@ -87,7 +93,7 @@ export const UploadCaptionsModal: FC<{
       });
       const answer = await response.json().catch(() => ({}));
       if (!response.ok) {
-        toaster.show(refusal(answer), 'warning');
+        toaster.show(refusal(response.status, answer), 'warning');
         return;
       }
       if (answer.result === 'exists') {
@@ -101,7 +107,7 @@ export const UploadCaptionsModal: FC<{
       } else {
         toaster.show(t('captions_uploaded', 'Captions uploaded'), 'success');
       }
-      modal.closeAll();
+      modal.closeCurrent();
     } catch {
       toaster.show(
         t('captions_upload_failed', 'The captions could not be uploaded'),
@@ -114,7 +120,7 @@ export const UploadCaptionsModal: FC<{
 
   return (
     <div className="flex flex-col gap-[16px]">
-      <div className="text-[14px] text-textColor/70">
+      <div className="text-[14px] text-textItemBlur">
         {t(
           'captions_upload_description',
           'Choose the .srt file of the video and its language. The captions are added to the video already published on the platform.'
@@ -145,7 +151,7 @@ export const UploadCaptionsModal: FC<{
       <div className="flex justify-end gap-[10px] pt-[8px] border-t border-tableBorder">
         <Button
           type="button"
-          onClick={() => modal.closeAll()}
+          onClick={() => modal.closeCurrent()}
           className="bg-transparent border border-tableBorder text-textColor"
         >
           {t('cancel', 'Cancel')}

@@ -1,0 +1,120 @@
+# Publishing API of this fork
+
+What this fork adds to the public API, the webhooks and the monitoring. The paths are behind `/api`; the public API takes the API key in `Authorization`. The design is in [the spec](../superpowers/specs/2026-12-22-publishing-reliability-design.md).
+
+## Creating posts safely
+
+`POST /public/v1/posts` with an `Idempotency-Key` header (1 to 255 characters, no spaces) creates the posts once, however often it is sent. Take one key per attempt of the user and send the same body again after a timeout.
+
+| Answer | Meaning |
+| --- | --- |
+| 200/201 with `Idempotent-Replayed: true` | The first request was successful, this is its answer |
+| 409 `idempotency_in_progress` | The first request still runs, ask again in a few seconds. When the server stopped during that request, this can last 10 minutes |
+| 409 `idempotency_outcome_unknown` | The first request stopped while it saved: a channel, a comment or the tags are missing. The message names the posts, check them before sending a new key |
+| 422 `idempotency_mismatch` | The key belongs to another body. When the server lost its record of the first request (it stopped, or Redis was emptied), it only checks that the saved posts belong to the same channels and that none is missing |
+
+A key is kept for 24 hours, after that it creates new posts. A request that was refused frees its key. With a monthly post limit, the limit is checked first.
+
+A post whose media was deleted from the library is refused with 400 `media_deleted`, also when it is put back into the queue. Upload the file again. The captions sent with a post have at most 120 KB on YouTube and 200 KB on Facebook (UTF-8). A larger file can be added to a YouTube video once it is published, up to 500,000 characters.
+
+`setId` in the body starts every post from the settings of the same channel in that set; settings in the request win. The captions file of a set is never used, it belongs to one video. Refusals: 404 `set_not_found`, 400 `set_channel_not_found`.
+
+`PUT /public/v1/posts/:id/date` with `{ "date": "2026-12-24T18:00:00.000Z" }` moves a draft or a scheduled post that goes out in more than a minute. Refusals: 404 `post_not_found`, 409 `post_not_movable`, 400 `date_in_past`. 503 `post_not_scheduled` means that the date is saved but the publishing job could not be moved to it: send the same request again. Until one succeeds the post still goes out at its old date.
+
+## Uploading a large file
+
+`POST /public/v1/upload` takes a file in one request. A proxy often ends that at 100 MB; larger files go in parts:
+
+1. `POST /public/v1/upload/chunked` with `{ "size": <bytes>, "name": "episode.mp4" }`. The answer has `id`, `partSize` and `parts`.
+2. `PUT /public/v1/upload/chunked/:id/:part?sha256=<hex>` for every part from 1 to `parts`, the bytes as `application/octet-stream`. Every part has `partSize` bytes, the last one the rest. `sha256` is the one of the part. A part can be sent again.
+3. `POST /public/v1/upload/chunked/:id/complete` with `{ "sha256": "<hex>" }` of the whole file, or `{}`. The answer is the media, to be used in a post. 202 `{ "status": "verifying" }` means that the file is still being checked: send the same request again.
+
+`GET /public/v1/upload/chunked/:id` lists the `received` and `missing` parts, to go on after an interruption. `DELETE` on the same path gives the upload up. An upload without a new part is removed after 24 hours.
+
+| Answer | Meaning |
+| --- | --- |
+| 400 | The file is over `MAX_UPLOAD_SIZE_MB` (5120 when it is not set), its type is not supported, or a part is missing or damaged. The message says which |
+| 404 | The upload does not exist or is over |
+| 409 | The file is being verified |
+| 429 | Your organization already has 50 unfinished uploads, or they need more than three quarters of the free disk space |
+| 507 | Less than 5 GB would be left on the disk |
+
+## Numbers of the posts
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/analytics/:integration/videos` | The newest videos of a YouTube, Facebook, Instagram or TikTok channel, also those not published from here. A number the platform does not give is `null` |
+| `GET /public/v1/analytics/post/:postId/history` | The numbers of a post 6, 24, 72, 168 and 672 hours after publishing |
+| `GET /public/v1/analytics/:integration/compare?hours=24` | The posts of a channel at the same age, with the median of every metric |
+| `GET /public/v1/analytics/:integration/best-times?timezone=Europe/Istanbul` | The median views of the first 24 hours by hour and weekday (0 is Sunday). `missing` says how many posts are needed until there is an answer |
+
+The numbers are kept from the first start of this version on. Older posts have none. A post that is published again starts over, its earlier numbers are not shown. Keeping them, and the check behind `post.at_risk`, needs `RUN_CRON=true` like the media cleanup.
+
+## Webhooks
+
+A webhook chooses its events; one that existed before gets `post.published` only.
+
+| Event | When | Each post has in addition |
+| --- | --- | --- |
+| `post.published` | Published | |
+| `post.failed` | The publish ended with an error | `error` |
+| `post.at_risk` | Due in the next 6 hours and probably not publishable: the channel must be reconnected, a file is missing, settings are refused | `problems` |
+
+The body is an array of posts. Do not publish again on `post.failed` alone: with a filled `releaseURL` the post is live and only a part of it failed (its thumbnail, a comment), and `error` can also say that the platform did not confirm the post. `error` is `null` when nothing readable is known.
+
+Answer with 2xx within 15 seconds. Otherwise the delivery is tried again after 1, 2, 4, 8 and 16 minutes, then a notification names the webhook. `X-Postiz-Delivery` is the same on every attempt: use it to ignore a delivery you already took. `post.published` is tried again only for a webhook with a secret; without one it is sent once, as it always was.
+
+Give the final address: only a `post.published` without a secret follows a redirect. For every other delivery a redirect counts as a failure, because it would lose the body.
+
+"Send test" sends example posts as `post.published`. The test of a saved webhook is signed with its secret, and its `X-Postiz-Delivery` starts with `test_`.
+
+With a secret (Settings, Webhooks, Edit) every request has `X-Postiz-Signature: t=<seconds>,v1=<signature>`:
+
+```js
+const { createHmac, timingSafeEqual } = require('crypto');
+
+// rawBody is the text of the request as it arrived, before it is parsed
+function isFromPostiz(header, rawBody, secret) {
+  const { t, v1 } = Object.fromEntries(
+    header.split(',').map((part) => part.split('='))
+  );
+  const expected = createHmac('sha256', secret)
+    .update(`${t}.${rawBody}`)
+    .digest('hex');
+  return (
+    Math.abs(Date.now() / 1000 - Number(t)) < 300 &&
+    v1.length === expected.length &&
+    timingSafeEqual(Buffer.from(v1), Buffer.from(expected))
+  );
+}
+```
+
+A new secret replaces the old one at once, also for deliveries that are tried again.
+
+## Health
+
+`GET /monitor/health` needs no key. It answers 200 when everything works and 503 when something does not:
+
+```json
+{
+  "status": "error",
+  "checks": {
+    "database": "ok",
+    "redis": "ok",
+    "workers": "error",
+    "disk": "ok",
+    "posts": "ok"
+  }
+}
+```
+
+| Check | `error` means |
+| --- | --- |
+| `database`, `redis` | No answer within 5 seconds |
+| `workers` | No worker takes the publishing jobs |
+| `disk` | Less than 5 GB left for uploads (local storage only) |
+| `posts` | A scheduled post is more than 2 hours late on a channel that works |
+
+Watch it with an uptime monitor that sends you a message. Do not use it as the health check that restarts the container: a restart brings back neither a full disk nor an unreachable database, and it interrupts running uploads. The answer is kept for 15 seconds.
+
+`GET /monitor/queue/:name` answers 200 when a worker takes the jobs of that queue (`main`, `youtube`, `facebook`, ...), 503 when none does and 404 for a queue there is not.

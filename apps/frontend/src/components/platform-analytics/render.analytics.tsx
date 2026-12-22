@@ -10,11 +10,15 @@ import {
   formatMetric,
   isSeries,
   metricTotal,
+  useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 import { AnalyticsChart } from '@gitroom/frontend/components/platform-analytics/analytics.chart';
 import { BreakdownPanels } from '@gitroom/frontend/components/platform-analytics/analytics.breakdowns';
 import { TopPosts } from '@gitroom/frontend/components/platform-analytics/analytics.top.posts';
+import { BestTimes } from '@gitroom/frontend/components/platform-analytics/analytics.best.times';
+import { ComparePosts } from '@gitroom/frontend/components/platform-analytics/analytics.compare';
 import { ChannelVideos } from '@gitroom/frontend/components/platform-analytics/analytics.channel.videos';
+import { useReconnect } from '@gitroom/frontend/components/launches/reconnect.suggested';
 
 // Headline numbers on top (fewer on phones), the rest in the "More metrics" list
 const MAX_TILES = 5;
@@ -88,6 +92,7 @@ export const RenderAnalytics: FC<{
   const { integration, date } = props;
   const fetch = useFetch();
   const t = useT();
+  const label = useAnalyticsLabel();
 
   const load = useCallback(async () => {
     return (await fetch(`/analytics/${integration.id}?date=${date}`)).json();
@@ -107,25 +112,7 @@ export const RenderAnalytics: FC<{
     }
   );
 
-  const refreshChannel = useCallback(
-    (
-        integrationData: Integration & {
-          identifier: string;
-        }
-      ) =>
-      async () => {
-        const { url } = await (
-          await fetch(
-            `/integrations/social/${integrationData.identifier}?refresh=${integrationData.internalId}`,
-            {
-              method: 'GET',
-            }
-          )
-        ).json();
-        window.location.href = url;
-      },
-    []
-  );
+  const reconnect = useReconnect();
 
   const metrics: AnalyticsMetric[] = useMemo(
     () => (Array.isArray(data) ? data : []),
@@ -154,7 +141,7 @@ export const RenderAnalytics: FC<{
   }
 
   if (!metrics.length) {
-    return <EmptyState onRefresh={refreshChannel(integration as any)} />;
+    return <EmptyState onRefresh={reconnect(integration as any)} />;
   }
 
   return (
@@ -217,7 +204,7 @@ export const RenderAnalytics: FC<{
               const content = (
                 <>
                   <span className="truncate text-textItemBlur">
-                    {metric.label}
+                    {label(metric.label, metric.key)}
                   </span>
                   <span
                     className="tabular-nums font-[500]"
@@ -256,6 +243,9 @@ export const RenderAnalytics: FC<{
       )}
 
       <TopPosts integrationId={integration.id} date={date} />
+
+      <ComparePosts integrationId={integration.id} />
+      <BestTimes integrationId={integration.id} />
 
       {(integration as Integration & { channelVideos?: boolean })
         .channelVideos && (

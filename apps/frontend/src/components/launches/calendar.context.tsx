@@ -53,6 +53,7 @@ export const CalendarContext = createContext({
       tags: {
         tag: Tags;
       }[];
+      hasVideo?: boolean;
     }
   >,
   // the publish date of each post, in the user's timezone. Keyed by the post
@@ -80,6 +81,7 @@ export const CalendarContext = createContext({
       tags: {
         tag: Tags;
       }[];
+      hasVideo?: boolean;
     }
   >,
   listPage: 0,

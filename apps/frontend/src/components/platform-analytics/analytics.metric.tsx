@@ -1,5 +1,8 @@
 import { FC, useCallback } from 'react';
 import clsx from 'clsx';
+import dayjs from 'dayjs';
+import i18next from 'i18next';
+import { getTimezone } from '@gitroom/frontend/components/layout/set.timezone';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
 export interface AnalyticsBreakdownItem {
@@ -22,6 +25,27 @@ export interface AnalyticsMetric {
   previous?: { total: string; from: string; to: string };
   curve?: Array<{ position: number; value: number }>;
 }
+
+// A number of a post as it was at one age
+export interface KeptMetric {
+  key?: string;
+  label: string;
+  value: number;
+  average?: boolean;
+  ratio?: boolean;
+}
+
+// 24 hours, 3 days
+export const useAgeLabel = () => {
+  const t = useT();
+  return useCallback(
+    (hours: number) =>
+      hours < 72
+        ? t('analytics_age_hours', '{{value}} hours', { value: hours })
+        : t('analytics_age_days', '{{value}} days', { value: hours / 24 }),
+    [t]
+  );
+};
 
 // Names in the user's language: a metric by its machine name, the name of a
 // split or of its parts by the English text the provider sends
@@ -73,6 +97,14 @@ export const metricTotal = (metric: AnalyticsMetric): number => {
     : sum;
 };
 
+// 0.5 as 50%, %50 in Turkish
+export const formatShare = (value: number, digits = 0) =>
+  new Intl.NumberFormat(i18next.resolvedLanguage, {
+    style: 'percent',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value || 0);
+
 // 284K in tiles and lists, the exact value in titles and tooltips
 export const formatMetric = (
   value: number,
@@ -81,18 +113,41 @@ export const formatMetric = (
 ) => {
   // a 0-1 ratio is shown as a percentage
   if (metric.ratio) {
-    return `${(Number(value || 0) * 100).toFixed(2)}%`;
+    return formatShare(Number(value), 2);
   }
   if (metric.average) {
-    return `${Number(value || 0).toFixed(2)}%`;
+    return formatShare(Number(value) / 100, 2);
   }
 
   return new Intl.NumberFormat(
-    undefined,
+    i18next.resolvedLanguage,
     compact
       ? { notation: 'compact', maximumFractionDigits: 1 }
       : { maximumFractionDigits: 2 }
   ).format(value || 0);
+};
+
+// A day in the user's language and time zone
+export const formatDate = (
+  date: string,
+  options: Intl.DateTimeFormatOptions = { dateStyle: 'medium' }
+) =>
+  new Intl.DateTimeFormat(i18next.resolvedLanguage, {
+    ...options,
+    timeZone: getTimezone(),
+  }).format(new Date(date));
+
+// A point of a series is a whole day, a time zone would move it
+export const formatDay = (
+  date?: string,
+  options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' }
+) => {
+  const day = dayjs(date);
+  return day.isValid()
+    ? new Intl.DateTimeFormat(i18next.resolvedLanguage, options).format(
+        day.toDate()
+      )
+    : '';
 };
 
 // The line under a tile's value: the change against the previous period
@@ -113,12 +168,14 @@ const TileContext: FC<{ metric: AnalyticsMetric; value: number }> = ({
           className={clsx(
             'inline-flex items-center gap-[2px] px-[6px] rounded-[6px] font-[600] whitespace-nowrap shrink-0',
             change >= 0
-              ? 'text-[#32d583] bg-[#32d583]/10'
-              : 'text-[#f97066] bg-[#f97066]/10'
+              ? 'text-[#067647] dark:text-[#32d583] bg-[#32d583]/10'
+              : 'text-[#b42318] dark:text-[#f97066] bg-[#f97066]/10'
           )}
         >
           {change >= 0 ? '▲' : '▼'}{' '}
-          {Math.abs(change) >= 1000 ? '>999' : Math.abs(change).toFixed(1)}%
+          {Math.abs(change) >= 1000
+            ? `>${formatShare(9.99)}`
+            : formatShare(Math.abs(change) / 100, 1)}
         </span>
         <span
           className="truncate"
@@ -158,8 +215,8 @@ const TileContext: FC<{ metric: AnalyticsMetric; value: number }> = ({
     (a, b) => (Number(b.total) || 0) - (Number(a.total) || 0)
   )[0];
   if (biggest && sum) {
-    const share = Math.round(((Number(biggest.total) || 0) / sum) * 100);
-    return <>{`${label(biggest.label)} ${share}%`}</>;
+    const share = formatShare((Number(biggest.total) || 0) / sum);
+    return <>{`${label(biggest.label)} ${share}`}</>;
   }
 
   return null;

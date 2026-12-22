@@ -17,12 +17,23 @@ export class RefreshIntegrationService {
     private _integrationService: IntegrationService,
     private _temporalService: TemporalService
   ) {}
-  async refresh(integration: Integration, cause = ''): Promise<false | AuthTokenDetails> {
+  // `quiet` is for a job nobody waits for: when the refresh fails, which a
+  // network error does too, the channel is not marked and keeps publishing
+  async refresh(
+    integration: Integration,
+    cause = '',
+    quiet = false
+  ): Promise<false | AuthTokenDetails> {
     const socialProvider = this._integrationManager.getSocialIntegration(
       integration.providerIdentifier
     );
 
-    const refresh = await this.refreshProcess(integration, socialProvider, cause);
+    const refresh = await this.refreshProcess(
+      integration,
+      socialProvider,
+      cause,
+      quiet
+    );
 
     if (!refresh) {
       return false as const;
@@ -83,7 +94,8 @@ export class RefreshIntegrationService {
   private async refreshProcess(
     integration: Integration,
     socialProvider: SocialProvider,
-    cause = ''
+    cause = '',
+    quiet = false
   ): Promise<AuthTokenDetails | false> {
     let refreshError: any = undefined;
     const refresh: false | AuthTokenDetails = await socialProvider
@@ -144,6 +156,10 @@ export class RefreshIntegrationService {
           refreshError ||
           'no access token returned'
       );
+
+      if (quiet) {
+        return false;
+      }
 
       // informAboutRefreshError (with the failure cause) already notifies
       // the user, and refreshNeeded sets the same flag disconnectChannel

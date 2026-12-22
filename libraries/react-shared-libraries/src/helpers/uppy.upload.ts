@@ -166,6 +166,9 @@ const uploaderFor = <
 const uploadError = (message: string, status: number) =>
   Object.assign(new Error(message), { source: { status } });
 
+// Over a minute in all, a restart of the server doesn't lose the upload
+const RETRY_DELAYS = [0, 1000, 3000, 5000, 10000, 20000, 30000];
+
 const chunkedUploadOptions = (fetch: any) => {
   // Uppy sends a part again when the error has a status, 0 is a lost connection
   const call = async (path: string, init: RequestInit) => {
@@ -189,7 +192,7 @@ const chunkedUploadOptions = (fetch: any) => {
     shouldUseMultipart: true as const,
     getChunkSize: () => UPLOAD_PART_SIZE,
     limit: 3,
-    retryDelays: [0, 1000, 3000, 5000, 10000, 20000, 30000],
+    retryDelays: RETRY_DELAYS,
     createMultipartUpload: async (file: any) => {
       const { id } = await (
         await call('', {
@@ -254,13 +257,20 @@ const chunkedUploadOptions = (fetch: any) => {
             const { sha256, size, ...media } = await res.json();
             return media;
           }
+          failures = 0;
         } catch (err: any) {
-          const status = err?.source?.status;
+          // the answer can also break off after its status arrived
+          const status = err?.source?.status ?? 0;
           const lost = status === 0 || status >= 500;
-          if (!lost || ++failures > 5) {
+          if (
+            signal?.aborted ||
+            err?.name === 'AbortError' ||
+            !lost ||
+            failures >= RETRY_DELAYS.length
+          ) {
             throw err;
           }
-          await sleep(3000);
+          await sleep(RETRY_DELAYS[failures++]);
         }
       }
     },

@@ -26,6 +26,18 @@ export class SetsRepository {
     });
   }
 
+  getSet(orgId: string, id: string) {
+    return this._sets.model.sets.findUnique({
+      where: {
+        id,
+        organizationId: orgId,
+      },
+      select: {
+        content: true,
+      },
+    });
+  }
+
   deleteSet(orgId: string, id: string) {
     return this._sets.model.sets.deleteMany({
       where: {

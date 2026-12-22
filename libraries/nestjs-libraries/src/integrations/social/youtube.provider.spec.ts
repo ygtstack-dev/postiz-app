@@ -1,6 +1,8 @@
+import { RefreshToken } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { OAuth2Client } from 'google-auth-library';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import { plainToInstance } from 'class-transformer';
@@ -368,6 +370,171 @@ describe('YoutubeProvider', () => {
       expect(result.releaseURL).toBe('https://www.youtube.com/watch?v=video-1');
     });
 
+    it('adds the video without its place when the playlist sorts itself', async () => {
+      const refused = [
+        () =>
+          new Response(
+            JSON.stringify({
+              error: { code: 400, errors: [{ reason: 'manualSortRequired' }] },
+            }),
+            { status: 400 }
+          ),
+        () => new Response(JSON.stringify({ id: 'item-1' }), { status: 200 }),
+      ];
+      const calls = mockGoogle({ playlistInsert: () => refused.shift()!() });
+
+      const [result] = await publish({
+        playlistId: 'PL123',
+        playlistPosition: 0,
+      });
+
+      const inserts = calls
+        .filter(
+          (c) =>
+            c.method === 'POST' && c.url.includes('/youtube/v3/playlistItems')
+        )
+        .map((c) => JSON.parse(c.body).snippet);
+      expect(inserts).toHaveLength(2);
+      expect(inserts[0].position).toBe(0);
+      expect(inserts[1]).not.toHaveProperty('position');
+      expect(result.note).toBeFalsy();
+    });
+
+    it('takes a thumbnail that could not be read for no token problem', async () => {
+      const refresh = jest
+        .spyOn(YoutubeProvider.prototype, 'refreshToken')
+        .mockRejectedValue(new Error('not expected'));
+      jest
+        .spyOn(YoutubeProvider.prototype as any, 'getSsrfSafeAxios')
+        .mockReturnValue(async () => {
+          throw Object.assign(new Error('ENOTFOUND'), {
+            statuses: { 401: 'Unauthorized' },
+          });
+        });
+
+      await expect(
+        new YoutubeProvider().finalizePost(
+          'token',
+          {
+            videoId: 'video-1',
+            thumbnail: 'https://cdn.test/a.jpg',
+            postDbId: 'post-1',
+          } as any,
+          {} as any
+        )
+      ).rejects.toMatchObject({
+        type: 'published_with_error',
+        message: expect.stringContaining('could not read the thumbnail'),
+      });
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    describe('when the token ran out during the upload', () => {
+      const extras = {
+        playlistId: 'PL123',
+        captions: '1\n00:00:01,000 --> 00:00:02,000\nMerhaba',
+        captions_language: 'tr',
+      };
+      const google = () => {
+        const answer = (body: object) => () =>
+          calls[calls.length - 1].headers.Authorization === 'Bearer new-token'
+            ? new Response(JSON.stringify(body), { status: 200 })
+            : new Response(
+                JSON.stringify({
+                  error: { code: 401, status: 'UNAUTHENTICATED' },
+                }),
+                { status: 401 }
+              );
+        const calls: Call[] = mockGoogle({
+          playlistItems: answer({ items: [] }),
+          playlistInsert: answer({ id: 'item-1' }),
+          captionsList: answer({ items: [] }),
+          captionsInsert: answer({ id: 'caption-1' }),
+        });
+        return calls;
+      };
+      const created = (calls: Call[]) =>
+        calls.filter((c) =>
+          c.url.startsWith(
+            'https://www.googleapis.com/upload/youtube/v3/videos'
+          )
+        );
+
+      it('adds the playlist and the captions with a new one', async () => {
+        jest
+          .spyOn(YoutubeProvider.prototype, 'refreshToken')
+          .mockResolvedValue({ accessToken: 'new-token' } as any);
+        const calls = google();
+
+        const [result] = await publish(extras);
+
+        expect(result.status).toBe('success');
+        expect(result.note).toBeFalsy();
+        expect(inserts(calls)).toHaveLength(1);
+        expect(created(calls)).toHaveLength(1);
+      });
+
+      it('waits for the processing of a live video without a new one', async () => {
+        jest
+          .spyOn(YoutubeProvider.prototype, 'refreshToken')
+          .mockRejectedValue(new Error('invalid_grant'));
+        global.fetch = jest.fn(
+          async () =>
+            new Response(JSON.stringify({ error: { code: 401 } }), {
+              status: 401,
+            })
+        ) as any;
+
+        const check = await new YoutubeProvider().checkPostStatus(
+          'token',
+          { videoId: 'video-1', thumbnail: 'https://cdn.test/a.jpg' } as any,
+          {} as any
+        );
+
+        expect(check.status).toBe('pending');
+      });
+
+      it('keeps the live video whose thumbnail got no new one', async () => {
+        jest
+          .spyOn(YoutubeProvider.prototype, 'refreshToken')
+          .mockRejectedValue(new Error('invalid_grant'));
+        jest
+          .spyOn(YoutubeProvider.prototype, 'runInConcurrent')
+          .mockRejectedValue(new RefreshToken('youtube', '{}', '{}'));
+
+        await expect(
+          new YoutubeProvider().finalizePost(
+            'token',
+            {
+              videoId: 'video-1',
+              thumbnail: 'https://cdn.test/a.jpg',
+              postDbId: 'post-1',
+            } as any,
+            {} as any
+          )
+        ).rejects.toMatchObject({
+          type: 'published_with_error',
+          releaseURL: 'https://www.youtube.com/watch?v=video-1',
+          message: expect.stringContaining('reconnect'),
+        });
+      });
+
+      it('keeps the live video when there is no new one', async () => {
+        jest
+          .spyOn(YoutubeProvider.prototype, 'refreshToken')
+          .mockRejectedValue(new Error('invalid_grant'));
+        const calls = google();
+
+        const [result] = await publish(extras);
+
+        expect(result.releaseURL).toBe(
+          'https://www.youtube.com/watch?v=video-1'
+        );
+        expect(result.note).toContain('the playlist and the captions');
+        expect(created(calls)).toHaveLength(1);
+      });
+    });
+
     it('adds the video when the status check finds the upload completed', async () => {
       const calls = mockGoogle({
         probe: () =>
@@ -527,6 +694,37 @@ describe('YoutubeProvider', () => {
         'YouTube did not add the captions to the video',
         expect.objectContaining({ videoId: 'video-1' })
       );
+      expect(result.note).toBe(
+        'Your post is live, but YouTube did not take the captions. Please add what is missing on YouTube.'
+      );
+    });
+
+    it('names everything YouTube refused in one note', async () => {
+      const refused = () =>
+        new Response(JSON.stringify({ error: { code: 403 } }), { status: 403 });
+      mockGoogle({ captionsInsert: refused, playlistInsert: refused });
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr',
+        playlistId: 'PL123',
+      });
+
+      expect(result).toMatchObject({
+        status: 'success',
+        note: 'Your post is live, but YouTube did not take the playlist and the captions. Please add what is missing on YouTube.',
+      });
+    });
+
+    it('leaves no note when YouTube took the captions', async () => {
+      mockGoogle();
+
+      const [result] = await publish({
+        captions: SRT,
+        captions_language: 'tr',
+      });
+
+      expect(result.note).toBeUndefined();
     });
 
     it('uploads the track when the status check finds the upload completed', async () => {
@@ -595,6 +793,19 @@ describe('YoutubeProvider', () => {
       );
 
       expect(errors.map((e) => e.property)).toContain('captions_language');
+    });
+
+    it('refuses captions the publish workflow could not carry', () => {
+      const errors = validateSync(
+        plainToInstance(YoutubeSettingsDto, {
+          title: 'Episode',
+          type: 'public',
+          captions: SRT + 'ş'.repeat(62_000),
+          captions_language: 'tr',
+        })
+      );
+
+      expect(errors.map((e) => e.property)).toContain('captions');
     });
 
     it('refuses captions without SRT timings', () => {
@@ -692,6 +903,33 @@ describe('YoutubeProvider post analytics', () => {
   const byKey = (metrics: any[], key: string) =>
     metrics.find((metric) => metric.key === key);
 
+  it('gives the view duration of the channel as seconds, not as a percentage', async () => {
+    mockYoutube(() => ({
+      data: {
+        columnHeaders: [
+          { name: 'day' },
+          { name: 'averageViewDuration' },
+          { name: 'averageViewPercentage' },
+        ],
+        rows: [['2026-12-21', 48, 37.5]],
+      },
+    }));
+
+    const metrics: any[] = await new YoutubeProvider().analytics(
+      'channel-1',
+      'token',
+      7
+    );
+
+    const [duration, percentage] = [
+      'Average View Duration',
+      'Average View Percentage',
+    ].map((label) => metrics.find((metric) => metric.label === label));
+    expect(duration).toMatchObject({ aggregation: 'average' });
+    expect(duration).not.toHaveProperty('average');
+    expect(percentage).toMatchObject({ average: true });
+  });
+
   it('reads the episode metrics of the whole life of the video', async () => {
     const reports = mockYoutube();
 
@@ -781,5 +1019,192 @@ describe('YoutubeProvider post analytics', () => {
       'comments',
       'favorites',
     ]);
+  });
+});
+
+describe('YoutubeProvider.checkChannel', () => {
+  const check = (err?: any) => {
+    jest
+      .spyOn(OAuth2Client.prototype, 'refreshAccessToken')
+      .mockImplementation(async () => {
+        if (err) {
+          throw err;
+        }
+        return { credentials: {} };
+      });
+    return new YoutubeProvider().checkChannel('token', {
+      refreshToken: 'refresh',
+    } as any);
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('takes only a revoked grant as an answer', async () => {
+    await expect(check()).resolves.toBeUndefined();
+    await expect(
+      check({ response: { data: { error: 'invalid_grant' } } })
+    ).rejects.toMatchObject({ type: 'refresh_token' });
+    await expect(check(new Error('ETIMEDOUT'))).rejects.toThrow('ETIMEDOUT');
+  });
+});
+
+describe('YoutubeProvider.channelVideos', () => {
+  const originalFetch = global.fetch;
+  const ago = (days: number) =>
+    new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mock = (
+    pages: { id: string; days: number }[][],
+    details: Record<string, Record<string, any>> = {}
+  ) => {
+    const calls: URL[] = [];
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      const page = Number(url.searchParams.get('pageToken') || 0);
+      const body = url.pathname.endsWith('/channels')
+        ? {
+            items: [
+              { contentDetails: { relatedPlaylists: { uploads: 'UU1' } } },
+            ],
+          }
+        : url.pathname.endsWith('/playlistItems')
+        ? {
+            items: pages[page].map((video) => ({
+              contentDetails: {
+                videoId: video.id,
+                videoPublishedAt: ago(video.days),
+              },
+            })),
+            ...(pages[page + 1] ? { nextPageToken: String(page + 1) } : {}),
+          }
+        : {
+            items: url.searchParams
+              .get('id')!
+              .split(',')
+              .map((id) => ({
+                id,
+                snippet: {
+                  title: `Title ${id}`,
+                  publishedAt: ago(
+                    pages.flat().find((video) => video.id === id)!.days
+                  ),
+                  thumbnails: { medium: { url: `https://i.ytimg/${id}.jpg` } },
+                },
+                contentDetails: { duration: 'PT1M35S' },
+                statistics: {
+                  viewCount: '1200',
+                  likeCount: '30',
+                  commentCount: '0',
+                },
+                status: { privacyStatus: 'public' },
+                ...details[id],
+              })),
+          };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as any;
+    return calls;
+  };
+
+  it('lists the videos of the period with their counts', async () => {
+    mock([
+      [
+        { id: 'a', days: 1 },
+        { id: 'old', days: 40 },
+      ],
+    ]);
+
+    expect(
+      await new YoutubeProvider().channelVideos('UC1', 'token', 30)
+    ).toEqual([
+      {
+        id: 'a',
+        title: 'Title a',
+        create_time: expect.any(String),
+        duration: 95,
+        share_url: 'https://www.youtube.com/watch?v=a',
+        cover_image_url: 'https://i.ytimg/a.jpg',
+        view_count: 1200,
+        like_count: 30,
+        comment_count: 0,
+        share_count: null,
+      },
+    ]);
+  });
+
+  it('lists nothing for a channel that never uploaded', async () => {
+    global.fetch = jest.fn(async (input: any) =>
+      String(input).includes('/channels?')
+        ? new Response(
+            JSON.stringify({
+              items: [
+                { contentDetails: { relatedPlaylists: { uploads: 'UU1' } } },
+              ],
+            }),
+            { status: 200 }
+          )
+        : new Response(
+            JSON.stringify({
+              error: { code: 404, errors: [{ reason: 'playlistNotFound' }] },
+            }),
+            { status: 404 }
+          )
+    ) as any;
+
+    expect(
+      await new YoutubeProvider().channelVideos('channel-1', 'token', 30)
+    ).toEqual([]);
+  });
+
+  it('gives no number for a count YouTube hides', async () => {
+    mock([[{ id: 'a', days: 1 }]], { a: { statistics: { viewCount: '5' } } });
+
+    const [video] = await new YoutubeProvider().channelVideos(
+      'UC1',
+      'token',
+      30
+    );
+
+    expect(video).toMatchObject({
+      view_count: 5,
+      like_count: null,
+      comment_count: null,
+    });
+  });
+
+  it('leaves out the videos nobody can see yet', async () => {
+    mock([[{ id: 'a', days: 1 }]], {
+      a: { status: { privacyStatus: 'private' } },
+    });
+
+    expect(
+      await new YoutubeProvider().channelVideos('UC1', 'token', 30)
+    ).toEqual([]);
+  });
+
+  it('reads the next page only while the period goes on', async () => {
+    const calls = mock([
+      [{ id: 'a', days: 1 }],
+      [
+        { id: 'b', days: 2 },
+        { id: 'old', days: 40 },
+      ],
+      [{ id: 'older', days: 50 }],
+    ]);
+
+    const videos = await new YoutubeProvider().channelVideos(
+      'UC1',
+      'token',
+      30
+    );
+
+    expect(videos.map((video) => video.id)).toEqual(['a', 'b']);
+    expect(
+      calls.filter((url) => url.pathname.endsWith('/playlistItems'))
+    ).toHaveLength(2);
   });
 });

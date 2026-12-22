@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import i18next from 'i18next';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
@@ -29,7 +29,7 @@ interface MediaCleanupPreview extends MediaCleanupTotal {
   groups: Record<
     'published' | 'deleted' | 'detached' | 'unattached',
     MediaCleanupTotal
-  >;
+  > & { removed?: MediaCleanupTotal };
 }
 
 export const useMediaCleanup = () => {
@@ -72,6 +72,9 @@ const formatDate = (date: string) =>
     timeZone: getTimezone(),
   }).format(new Date(date));
 
+const formatCount = (count: number) =>
+  new Intl.NumberFormat(i18next.resolvedLanguage).format(count);
+
 const MediaCleanupComponent = () => {
   const t = useT();
   const fetch = useFetch();
@@ -79,11 +82,18 @@ const MediaCleanupComponent = () => {
   const { data, isLoading, mutate } = useMediaCleanup();
   const [days, setDays] = useState('3');
 
+  // the answers of the server in order, the next save starts from the last one
+  const saved = useRef(data);
+  const saving = useRef<Promise<void>>(Promise.resolve());
+  useEffect(() => {
+    saved.current = data;
+  }, [data]);
+
   useEffect(() => {
     if (data) {
       setDays(String(data.days));
     }
-  }, [data]);
+  }, [data?.days]);
 
   const [previewDays, setPreviewDays] = useState(0);
   useEffect(() => {
@@ -97,40 +107,40 @@ const MediaCleanupComponent = () => {
     useMediaCleanupPreview(previewDays);
 
   const save = useCallback(
-    async (change: {
-      enabled?: boolean;
-      days?: number;
-      unattached?: boolean;
-    }) => {
-      if (!data) {
-        return;
-      }
-      const body = {
-        enabled: data.enabled,
-        days: data.days,
-        unattached: data.unattached,
-        ...change,
-      };
-      const response = await fetch('/media/cleanup', {
-        method: 'PUT',
-        body: JSON.stringify(body),
+    (change: { enabled?: boolean; days?: number; unattached?: boolean }) => {
+      // days typed and not saved yet go with a switch
+      const typed = validDays(days);
+      saving.current = saving.current.then(async () => {
+        const { enabled, days: savedDays, unattached } = saved.current!;
+        const answer = await fetch('/media/cleanup', {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled,
+            days: typed || savedDays,
+            unattached,
+            ...change,
+          }),
+        })
+          .then((response) => (response.ok ? response.json() : null))
+          .catch(() => null);
+        if (!answer) {
+          setDays(String(savedDays));
+          toaster.show(
+            t('media_cleanup_save_failed', 'Could not save the media cleanup'),
+            'warning'
+          );
+          return;
+        }
+        saved.current = answer;
+        mutate(answer);
+        // the total counts the unused uploads only while they are cleaned
+        if (change.unattached !== undefined) {
+          mutatePreview();
+        }
+        toaster.show(t('settings_updated', 'Settings updated'), 'success');
       });
-      if (!response.ok) {
-        setDays(String(data.days));
-        toaster.show(
-          t('media_cleanup_save_failed', 'Could not save the media cleanup'),
-          'warning'
-        );
-        return;
-      }
-      mutate(await response.json());
-      // the total counts the unused uploads only while they are cleaned
-      if (change.unattached !== undefined) {
-        mutatePreview();
-      }
-      toaster.show(t('settings_updated', 'Settings updated'), 'success');
     },
-    [data, fetch, mutate, mutatePreview, toaster, t]
+    [days, fetch, mutate, mutatePreview, toaster, t]
   );
 
   const saveDays = useCallback(() => {
@@ -174,7 +184,7 @@ const MediaCleanupComponent = () => {
           <div className="text-[12px] text-textItemBlur">
             {t(
               'media_cleanup_description',
-              'Once a day, a file is deleted from the server and removed from the media library the days below after its last post was published or deleted, or after an edit took it out of its post. Files a scheduled, failed, draft or repeating post, a set or a signature uses are always kept.'
+              'Once a day, a file is deleted from the server and removed from the media library the days below after its last post was published or deleted, or after an edit took it out of its post. A file deleted from the media library goes too, the same number of days after its deletion. Files a scheduled, failed, draft or repeating post, a set or a signature uses are always kept.'
             )}
           </div>
         </div>
@@ -198,7 +208,10 @@ const MediaCleanupComponent = () => {
               ? t(
                   'media_cleanup_preview',
                   'If it ran now: {{files}} files, {{size}}',
-                  { files: preview.count, size: formatFileSize(preview.bytes) }
+                  {
+                    files: formatCount(preview.count),
+                    size: formatFileSize(preview.bytes),
+                  }
                 )
               : t('loading', 'Loading...')}
           </div>
@@ -257,7 +270,7 @@ const MediaCleanupComponent = () => {
               'media_cleanup_group_published',
               'Published posts: {{files}} files, {{size}}',
               {
-                files: preview.groups.published.count,
+                files: formatCount(preview.groups.published.count),
                 size: formatFileSize(preview.groups.published.bytes),
               }
             )}
@@ -267,7 +280,7 @@ const MediaCleanupComponent = () => {
               'media_cleanup_group_deleted',
               'Deleted posts: {{files}} files, {{size}}',
               {
-                files: preview.groups.deleted.count,
+                files: formatCount(preview.groups.deleted.count),
                 size: formatFileSize(preview.groups.deleted.bytes),
               }
             )}
@@ -277,18 +290,30 @@ const MediaCleanupComponent = () => {
               'media_cleanup_group_detached',
               'Taken out of a post: {{files}} files, {{size}}',
               {
-                files: preview.groups.detached.count,
+                files: formatCount(preview.groups.detached.count),
                 size: formatFileSize(preview.groups.detached.bytes),
               }
             )}
           </div>
+          {!!preview.groups.removed && (
+            <div>
+              {t(
+                'media_cleanup_group_removed',
+                'Deleted from the media library: {{files}} files, {{size}}',
+                {
+                  files: formatCount(preview.groups.removed.count),
+                  size: formatFileSize(preview.groups.removed.bytes),
+                }
+              )}
+            </div>
+          )}
           <div>
             {data.unattached
               ? t(
                   'media_cleanup_group_unattached',
                   'Never used in a post: {{files}} files, {{size}}',
                   {
-                    files: preview.groups.unattached.count,
+                    files: formatCount(preview.groups.unattached.count),
                     size: formatFileSize(preview.groups.unattached.bytes),
                   }
                 )
@@ -296,7 +321,7 @@ const MediaCleanupComponent = () => {
                   'media_cleanup_group_unattached_off',
                   'Never used in a post, kept while the option above is off: {{files}} files, {{size}}',
                   {
-                    files: preview.groups.unattached.count,
+                    files: formatCount(preview.groups.unattached.count),
                     size: formatFileSize(preview.groups.unattached.bytes),
                   }
                 )}
@@ -311,7 +336,7 @@ const MediaCleanupComponent = () => {
                 'Last run {{date}}: {{files}} files deleted, {{size}} freed',
                 {
                   date: formatDate(data.lastRunAt),
-                  files: data.lastDeleted,
+                  files: formatCount(data.lastDeleted),
                   size: formatFileSize(data.lastFreedBytes),
                 }
               )

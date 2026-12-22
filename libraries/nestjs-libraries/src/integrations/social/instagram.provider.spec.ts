@@ -345,3 +345,101 @@ describe('InstagramProvider post analytics keys', () => {
     ]);
   });
 });
+
+describe('InstagramProvider.channelVideos', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  const mock = (insights: (id: string) => Response) => {
+    const calls: URL[] = [];
+    global.fetch = jest.fn(async (input: any) => {
+      const url = new URL(String(input));
+      calls.push(url);
+      if (!url.pathname.endsWith('/media')) {
+        return insights(url.pathname.split('/')[2]);
+      }
+      const media = (id: string, media_type: string) => ({
+        id,
+        media_type,
+        caption: `Text ${id}`,
+        permalink: `https://www.instagram.com/reel/${id}/`,
+        thumbnail_url: `https://scontent/${id}.jpg`,
+        timestamp: new Date().toISOString().replace(/\.\d+Z$/, '+0000'),
+        like_count: 12,
+        comments_count: 0,
+      });
+      return new Response(
+        JSON.stringify({
+          data: [media('v1', 'VIDEO'), media('i1', 'IMAGE'), media('v2', 'VIDEO')],
+        }),
+        { status: 200 }
+      );
+    }) as any;
+    return calls;
+  };
+
+  const values = (views: number, shares: number) =>
+    new Response(
+      JSON.stringify({
+        data: [
+          { name: 'views', values: [{ value: views }] },
+          { name: 'shares', values: [{ value: shares }] },
+        ],
+      }),
+      { status: 200 }
+    );
+
+  it('lists the videos with their views, a refused one without them', async () => {
+    const calls = mock((id) =>
+      id === 'v1'
+        ? values(500, 4)
+        : new Response(JSON.stringify({ error: { code: 100 } }), {
+            status: 400,
+          })
+    );
+
+    const videos = await new InstagramProvider().channelVideos(
+      'ig-1',
+      'page-token___user-token',
+      30
+    );
+
+    expect(videos[0]).toEqual({
+      id: 'v1',
+      title: 'Text v1',
+      create_time: expect.stringMatching(/Z$/),
+      duration: null,
+      share_url: 'https://www.instagram.com/reel/v1/',
+      cover_image_url: 'https://scontent/v1.jpg',
+      view_count: 500,
+      like_count: 12,
+      comment_count: 0,
+      share_count: 4,
+    });
+    expect(videos[1]).toMatchObject({
+      id: 'v2',
+      view_count: null,
+      share_count: null,
+      like_count: 12,
+    });
+    expect(videos).toHaveLength(2);
+    expect(calls.map((url) => url.searchParams.get('access_token'))).toEqual([
+      'page-token',
+      'page-token',
+      'page-token',
+    ]);
+  });
+
+  it('checks the channel with the token of the Page', async () => {
+    const calls = mock(() => new Response('{"id":"ig-1"}', { status: 200 }));
+
+    await new InstagramProvider().checkChannel('page-token___user-token', {
+      internalId: 'ig-1',
+    } as any);
+
+    expect(calls[0].searchParams.get('access_token')).toBe('page-token');
+  });
+});

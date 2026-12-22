@@ -2,12 +2,13 @@
 
 import { FC, useEffect, useMemo, useRef } from 'react';
 import DrawChart, { ScriptableContext } from 'chart.js/auto';
-import dayjs from 'dayjs';
 import useCookie from 'react-use-cookie';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   AnalyticsMetric,
+  formatDay,
   formatMetric,
+  formatShare,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 
@@ -122,7 +123,7 @@ export const AnalyticsChart: FC<{
               maxTicksLimit: 7,
               maxRotation: 0,
               callback(value) {
-                return dayjs(points[Number(value)]?.date).format('MMM D');
+                return formatDay(points[Number(value)]?.date);
               },
             },
           },
@@ -152,9 +153,12 @@ export const AnalyticsChart: FC<{
             displayColors: false,
             callbacks: {
               title(items) {
-                return dayjs(points[items[0]?.dataIndex]?.date).format(
-                  'ddd, MMM D, YYYY'
-                );
+                return formatDay(points[items[0]?.dataIndex]?.date, {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                });
               },
               label(item) {
                 return `${item.dataset.label}: ${formatMetric(
@@ -182,7 +186,7 @@ export const AnalyticsChart: FC<{
           <div className="text-textItemBlur">
             {t('analytics_peak', 'Peak {{value}} on {{date}}', {
               value: formatMetric(peak.value, metric),
-              date: dayjs(peak.date).format('MMM D'),
+              date: formatDay(peak.date),
             })}
           </div>
         )}
@@ -228,7 +232,7 @@ export const CurveChart: FC<{
     const chart = new DrawChart(ref.current, {
       type: 'line',
       data: {
-        labels: points.map((point) => `${Math.round(point.position * 100)}%`),
+        labels: points.map((point) => formatShare(point.position)),
         datasets: [
           {
             label: label(metric.label, metric.key),

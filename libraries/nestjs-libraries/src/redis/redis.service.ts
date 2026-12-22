@@ -3,13 +3,32 @@ import { Redis } from 'ioredis';
 // Create a mock Redis implementation for testing environments
 class MockRedis {
   private data: Map<string, any> = new Map();
+  private expires: Map<string, number> = new Map();
 
-  async get(key: string) {
+  private read(key: string) {
+    if ((this.expires.get(key) ?? Infinity) <= Date.now()) {
+      this.data.delete(key);
+      this.expires.delete(key);
+    }
     return this.data.get(key);
   }
 
-  async set(key: string, value: any) {
+  async get(key: string) {
+    return this.read(key);
+  }
+
+  async set(key: string, value: any, ...options: any[]) {
+    if (options.includes('NX') && this.read(key) !== undefined) {
+      return null;
+    }
     this.data.set(key, value);
+    this.expires.delete(key);
+    if (options.includes('EX')) {
+      this.expires.set(
+        key,
+        Date.now() + Number(options[options.indexOf('EX') + 1]) * 1000
+      );
+    }
     return 'OK';
   }
 

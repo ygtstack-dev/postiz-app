@@ -12,6 +12,7 @@ import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id'
 import {
   BadBody,
   Disconnect,
+  MAX_CHANNEL_VIDEOS,
   RefreshToken,
   SocialAbstract,
   ValidityMedia,
@@ -26,7 +27,7 @@ import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/s
 import { Integration } from '@prisma/client';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 
-// 1000 videos at most, far more than a channel publishes in a year
+// a guard only, MAX_CHANNEL_VIDEOS ends the list
 const MAX_VIDEO_PAGES = 50;
 const VIDEO_FIELDS = [
   'id',
@@ -355,6 +356,25 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       picture: avatar_url || '',
       username: username,
     };
+  }
+
+  // Only while the stored token is valid: a refresh gives a new refresh token,
+  // which is not for a check to use up
+  async checkChannel(accessToken: string, integration: Integration) {
+    if (dayjs(integration.tokenExpiration).isBefore(dayjs())) {
+      return;
+    }
+
+    await this.fetch(
+      'https://open.tiktokapis.com/v2/user/info/?fields=open_id',
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      },
+      'check channel'
+    );
   }
 
   async generateAuthUrl() {
@@ -928,7 +948,9 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
   ): Promise<PostResponse[]> {
     const [firstPost] = postDetails;
     const isPhoto = !hasExtension(firstPost?.media?.[0]?.path, 'mp4');
-    const videoPath = firstPost?.media?.[0]?.path!;
+    const videoPath = isPhoto
+      ? firstPost?.media?.[0]?.path!
+      : this.storedMediaPath(firstPost?.media?.[0]?.path!);
 
     // For videos we only need the total size up front (HEAD / statSync) so we
     // can init the upload; the bytes themselves are streamed later, never fully
@@ -1280,13 +1302,18 @@ export class TiktokProvider extends SocialAbstract implements SocialProvider {
       );
 
       const oldest = list[list.length - 1]?.create_time;
-      if (!data?.has_more || !data?.cursor || (oldest && oldest < since)) {
+      if (
+        !data?.has_more ||
+        !data?.cursor ||
+        (oldest && oldest < since) ||
+        videos.length >= MAX_CHANNEL_VIDEOS
+      ) {
         break;
       }
       cursor = data.cursor;
     }
 
-    return videos;
+    return videos.slice(0, MAX_CHANNEL_VIDEOS);
   }
 
   private channelVideo(video: any): ChannelVideo {

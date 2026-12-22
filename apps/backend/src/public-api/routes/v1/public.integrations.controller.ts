@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   HttpException,
   Param,
   ParseIntPipe,
@@ -30,6 +31,7 @@ import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/po
 import { FileInterceptor } from '@nestjs/platform-express';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto';
+import { ChangePostDateDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.date.dto';
 import { ChangePostStatusDto } from '@gitroom/nestjs-libraries/dtos/posts/change.post.status.dto';
 import { UpdatePostSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.settings.dto';
 import { UpdatePostAttachmentsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.attachments.dto';
@@ -71,6 +73,11 @@ import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/adm
 import { OrganizationService } from '@gitroom/nestjs-libraries/database/prisma/organizations/organization.service';
 import { GetOrgActivityDto } from '@gitroom/nestjs-libraries/dtos/analytics/get.org.activity.dto';
 import { ChannelVideosDto } from '@gitroom/nestjs-libraries/dtos/analytics/channel.videos.dto';
+import {
+  BestTimesDto,
+  ComparePostsDto,
+} from '@gitroom/nestjs-libraries/dtos/analytics/post.metrics.dto';
+import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import dayjs from 'dayjs';
@@ -90,7 +97,8 @@ export class PublicIntegrationsController {
     private _organizationService: OrganizationService,
     private _clippingService: ClippingService,
     private _subscriptionService: SubscriptionService,
-    private _setsService: SetsService
+    private _setsService: SetsService,
+    private _postMetricsService: PostMetricsService
   ) {}
 
   @Post('/upload')
@@ -232,9 +240,36 @@ export class PublicIntegrationsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.POSTS_PER_MONTH])
   async createPost(
     @GetOrgFromRequest() org: Organization,
-    @Body() rawBody: any
+    @Body() rawBody: any,
+    @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') idempotencyKey?: string
   ) {
     Sentry.metrics.count('public_api-request', 1);
+    if (idempotencyKey === undefined) {
+      return this.savePost(org, rawBody);
+    }
+
+    const { posts, replayed } = await this._postsService.createPostOnce(
+      org.id,
+      idempotencyKey,
+      rawBody,
+      (batchId) => this.savePost(org, rawBody, batchId),
+      async () => (await this.withSet(org, rawBody)).tags
+    );
+    if (replayed) {
+      res.header('Idempotent-Replayed', 'true');
+    }
+    return posts;
+  }
+
+  private async withSet(org: Organization, request: any) {
+    return request?.setId === undefined
+      ? request
+      : this._setsService.applySet(org.id, request);
+  }
+
+  private async savePost(org: Organization, request: any, batchId?: string) {
+    const rawBody = await this.withSet(org, request);
     const body = await this._postsService.mapTypeToPost(
       {
         ...rawBody,
@@ -313,7 +348,13 @@ export class PublicIntegrationsController {
       ? (rawBody.creationMethod as 'CLI' | 'API')
       : 'API';
 
-    return this._postsService.createPost(org.id, body, creationMethod);
+    return this._postsService.createPost(
+      org.id,
+      body,
+      creationMethod,
+      false,
+      batchId
+    );
   }
 
   @Delete('/posts/:id')
@@ -817,6 +858,16 @@ export class PublicIntegrationsController {
     return this._postsService.changePostStatus(org.id, id, body.status);
   }
 
+  @Put('/posts/:id/date')
+  async changePostDate(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: ChangePostDateDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.movePost(org.id, id, body.date);
+  }
+
   @Put('/posts/:id/release-id')
   async updateReleaseId(
     @GetOrgFromRequest() org: Organization,
@@ -867,6 +918,43 @@ export class PublicIntegrationsController {
       integration,
       query.days || 30
     );
+  }
+
+  @Get('/analytics/:integration/compare')
+  async comparePosts(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: ComparePostsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postMetricsService.compare(
+      org.id,
+      integration,
+      query.hours || 24
+    );
+  }
+
+  @Get('/analytics/:integration/best-times')
+  async bestTimes(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: BestTimesDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postMetricsService.bestTimes(
+      org.id,
+      integration,
+      query.timezone || 'UTC'
+    );
+  }
+
+  @Get('/analytics/post/:postId/history')
+  async postHistory(
+    @GetOrgFromRequest() org: Organization,
+    @Param('postId') postId: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postMetricsService.history(org.id, postId);
   }
 
   @Post('/integration-trigger/:id')

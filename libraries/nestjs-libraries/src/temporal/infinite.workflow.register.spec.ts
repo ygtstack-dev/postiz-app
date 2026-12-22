@@ -52,6 +52,27 @@ describe('InfiniteWorkflowRegister', () => {
     );
   });
 
+  it.each([
+    ['upcomingPostsWorkflow', 'upcoming-posts-workflow'],
+    ['postMetricsWorkflow', 'post-metrics-workflow'],
+  ])('starts %s even when another one could not start', async (type, id) => {
+    const start = jest.fn(async (started: string) => {
+      if (started !== type) {
+        throw new Error('Temporal is unavailable');
+      }
+      return {};
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { register } = setup(undefined, start);
+
+    await register.onModuleInit();
+
+    expect(start).toHaveBeenCalledWith(type, {
+      workflowId: id,
+      taskQueue: 'main',
+    });
+  });
+
   it('stops the daily cleanup when the hourly one already runs', async () => {
     const start = jest.fn(async (type: string) => {
       throw new WorkflowExecutionAlreadyStartedError(

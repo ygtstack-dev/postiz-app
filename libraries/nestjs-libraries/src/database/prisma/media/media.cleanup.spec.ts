@@ -73,6 +73,9 @@ const matches = (record: any, where: any = {}): boolean =>
     if (field === 'OR') {
       return rule.some((part: any) => matches(record, part));
     }
+    if (field === 'AND') {
+      return rule.every((part: any) => matches(record, part));
+    }
     if (rule && typeof rule === 'object' && !(rule instanceof Date)) {
       if ('contains' in rule) {
         return String(record[field] ?? '').includes(rule.contains);
@@ -163,6 +166,7 @@ const media = (id: string, overrides: Record<string, unknown> = {}) => ({
   path: `https://app.example/uploads/2026/12/01/${id}.mp4`,
   fileSize: 0,
   createdAt: daysAgo(30),
+  thumbnail: null as string | null,
   deletedAt: null as Date | null,
   detachedAt: null as Date | null,
   userPicture: [] as unknown[],
@@ -178,6 +182,9 @@ let postIds = 0;
 const post = (overrides: Record<string, unknown> = {}) => ({
   id: `post-${++postIds}`,
   organizationId: 'org-a',
+  group: `group-${postIds}`,
+  parentPostId: null as string | null,
+  delay: 0,
   state: 'PUBLISHED',
   publishDate: daysAgo(5),
   deletedAt: null as Date | null,
@@ -208,6 +215,7 @@ const setup = (data: {
   sets?: any[];
   signatures?: any[];
   cleanups?: any[];
+  integrations?: any[];
 }) => {
   const db = {
     media: table(data.media),
@@ -215,13 +223,15 @@ const setup = (data: {
     sets: table(data.sets || []),
     signatures: table(data.signatures || []),
     mediaCleanup: table(data.cleanups || [cleanup()]),
+    integration: table(data.integrations || []),
   };
   const repository = new MediaRepository(
     { model: { media: db.media } } as any,
     { model: { post: db.post } } as any,
     { model: { sets: db.sets } } as any,
     { model: { signatures: db.signatures } } as any,
-    { model: { mediaCleanup: db.mediaCleanup } } as any
+    { model: { mediaCleanup: db.mediaCleanup } } as any,
+    { model: { integration: db.integration } } as any
   );
   const service = new MediaService(
     repository,
@@ -279,6 +289,212 @@ describe('MediaService published media cleanup', () => {
 
     expect(removed()).toEqual([]);
     expect(deleted()).toEqual([]);
+  });
+
+  // a requeue and a move change only the first post, the comments go out again
+  // with it whatever their own state says
+  describe('of a comment', () => {
+    const thread = (first: object, comment: object) => [
+      post({ id: 'z-first', group: 'thread', ...first }),
+      post({
+        id: 'a-comment',
+        group: 'thread',
+        parentPostId: 'z-first',
+        ...comment,
+      }),
+    ];
+    const picture = media('picture');
+
+    it.each([
+      ['waits to go out again', { state: 'QUEUE', publishDate: daysAgo(-7) }],
+      ['repeats', { intervalInDays: 7 }],
+      ['went out fewer days ago', { publishedAt: daysAgo(1) }],
+    ])('is kept while its post %s', async (_name, first) => {
+      const { service, deleted } = setup({
+        media: [media('picture')],
+        posts: thread(first, { image: uses(picture) }),
+      });
+
+      expect((await service.previewCleanup('org-a')).count).toBe(0);
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([]);
+      expect(deleted()).toEqual([]);
+    });
+
+    it('is kept when its post is queued again while the cleanup runs', async () => {
+      const posts = thread({}, { image: uses(picture) });
+      const { service, db } = setup({ media: [media('picture')], posts });
+      const read = db.mediaCleanup.findUnique.getMockImplementation()!;
+      db.mediaCleanup.findUnique.mockImplementation(async (query: any) => {
+        posts[0].state = 'QUEUE';
+        return read(query);
+      });
+
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([]);
+    });
+
+    it.each([
+      ['has not gone out yet', 2 * 24 * 60, 5 * 24 * 60, []],
+      ['went out days ago', 60, 60, [picture.path]],
+    ])(
+      'with a delay counts from when it %s',
+      async (_name, before, own, expected) => {
+        const { service } = setup({
+          media: [media('picture')],
+          posts: [
+            ...thread({}, { id: 'b-comment', delay: before }),
+            post({
+              id: 'c-comment',
+              group: 'thread',
+              parentPostId: 'b-comment',
+              state: 'QUEUE',
+              delay: own,
+              image: uses(picture),
+            }),
+          ],
+        });
+
+        expect((await service.previewCleanup('org-a')).count).toBe(
+          expected.length
+        );
+        await service.cleanupPublishedMedia();
+
+        expect(removed()).toEqual(expected);
+      }
+    );
+
+    it('of another organization is kept until its delay is over', async () => {
+      const { service, deleted } = setup({
+        media: [media('picture')],
+        posts: [
+          post({ id: 'own', image: uses(picture) }),
+          ...thread(
+            { organizationId: 'org-b', publishedAt: daysAgo(1) },
+            {
+              organizationId: 'org-b',
+              state: 'QUEUE',
+              delay: 2 * 24 * 60,
+              image: uses(picture),
+            }
+          ),
+        ],
+      });
+
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([]);
+      expect(deleted()).toEqual([]);
+    });
+
+    it('goes with its post on a platform that takes no comments', async () => {
+      const { service } = setup({
+        media: [media('picture')],
+        posts: thread({}, { image: uses(picture), state: 'QUEUE' }),
+      });
+
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([picture.path]);
+    });
+
+    it('another organization publishes again is kept', async () => {
+      const { service } = setup({
+        media: [media('picture')],
+        posts: [
+          post({ image: uses(picture) }),
+          ...thread(
+            { organizationId: 'org-b', state: 'QUEUE' },
+            { organizationId: 'org-b', image: uses(picture) }
+          ),
+        ],
+      });
+
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([]);
+    });
+  });
+
+  describe('of a cover', () => {
+    const cover = (overrides = {}) =>
+      media('cover', {
+        path: 'https://app.example/uploads/2026/12/01/cover.jpg',
+        ...overrides,
+      });
+    const published = () =>
+      post({
+        image: JSON.stringify([
+          { ...media('episode-1'), thumbnail: cover().path },
+        ]),
+      });
+
+    it.each([
+      ['published with another video', {}, [published()]],
+      ['deleted by hand', { deletedAt: daysAgo(9) }, []],
+    ])(
+      'a video of the library has is kept, also when %s',
+      async (_name, state, posts) => {
+        const { service } = setup({
+          media: [
+            cover(state),
+            media('episode-2', { thumbnail: cover().path }),
+          ],
+          posts,
+        });
+
+        expect((await service.previewCleanup('org-a')).count).toBe(0);
+        await service.cleanupPublishedMedia();
+
+        expect(removed()).toEqual([]);
+      }
+    );
+
+    it('goes once the video that had it is gone', async () => {
+      const { service } = setup({
+        media: [
+          cover({ deletedAt: daysAgo(9) }),
+          media('episode-2', {
+            thumbnail: cover().path,
+            deletedAt: daysAgo(1),
+          }),
+        ],
+      });
+
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([cover().path]);
+    });
+
+    it('that is the picture of a channel is kept', async () => {
+      const { service } = setup({
+        media: [cover()],
+        posts: [published()],
+        integrations: [
+          { organizationId: 'org-a', deletedAt: null, picture: cover().path },
+        ],
+      });
+
+      expect((await service.previewCleanup('org-a')).count).toBe(0);
+      await service.cleanupPublishedMedia();
+
+      expect(removed()).toEqual([]);
+    });
+  });
+
+  it('keeps a file a set of another organization names', async () => {
+    const episode = media('episode');
+    const { service } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+      sets: [{ organizationId: 'org-b', content: uses(episode) }],
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
   });
 
   it('keeps a media published fewer days ago than the setting', async () => {
@@ -659,7 +875,7 @@ describe('MediaService published media cleanup', () => {
     const shared = media('shared');
     const onlyElsewhere = media('only-elsewhere');
     const ofOrgB = media('of-org-b', { organizationId: 'org-b' });
-    const { service, deleted } = setup({
+    const { service, db, deleted } = setup({
       media: [shared, onlyElsewhere, ofOrgB],
       posts: [
         post({ image: uses(shared) }),
@@ -672,9 +888,93 @@ describe('MediaService published media cleanup', () => {
       ],
     });
 
+    // org-b still publishes the file of org-a, it named its address
+    await service.cleanupPublishedMedia();
+
+    expect(deleted()).toEqual([]);
+
+    db.post.rows.find((row) => row.state === 'QUEUE')!.state = 'PUBLISHED';
+    db.mediaCleanup.rows[0].lastRunAt = daysAgo(1);
     await service.cleanupPublishedMedia();
 
     expect(deleted()).toEqual(['shared']);
+  });
+
+  it('stops when the organization turns it off or changes it while it runs', async () => {
+    const files = ['one', 'two', 'three'].map((id) => media(id));
+    const off = setup({
+      media: files,
+      posts: [post({ image: uses(...files) })],
+    });
+    mockStorage.removeFile.mockImplementationOnce(async () => {
+      off.db.mediaCleanup.rows[0].enabled = false;
+    });
+
+    await off.service.cleanupPublishedMedia();
+
+    expect(off.deleted()).toEqual(['one']);
+    expect(off.db.mediaCleanup.rows[0].lastDeleted).toBe(1);
+
+    const later = ['one', 'two', 'three'].map((id) => media(id));
+    const longer = setup({
+      media: later,
+      posts: [post({ image: uses(...later) })],
+    });
+    mockStorage.removeFile.mockImplementationOnce(async () => {
+      longer.db.mediaCleanup.rows[0].days = 30;
+    });
+
+    await longer.service.cleanupPublishedMedia();
+
+    expect(longer.deleted()).toEqual(['one']);
+  });
+
+  it('frees the file of a media deleted by hand once the days passed', async () => {
+    const deletedAt = daysAgo(4);
+    const old = media('old', { deletedAt });
+    const recent = media('recent', { deletedAt: daysAgo(1) });
+    const queued = media('queued', { deletedAt });
+    const gone = media('gone', { deletedAt });
+    mockStorage.fileSize.mockImplementation(async (path: string) =>
+      path === gone.path ? undefined : 1000
+    );
+    const { service, db } = setup({
+      media: [old, recent, queued, gone],
+      posts: [
+        post({ image: uses(old, recent), publishDate: daysAgo(9) }),
+        post({ image: uses(queued), state: 'QUEUE' }),
+      ],
+    });
+
+    expect(await service.previewCleanup('org-a')).toMatchObject({
+      count: 1,
+      bytes: 1000,
+      groups: { removed: { count: 1, bytes: 1000 } },
+    });
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([old.path]);
+    expect(db.media.rows[0].deletedAt).toBe(deletedAt);
+    expect(db.mediaCleanup.rows[0].lastDeleted).toBe(1);
+  });
+
+  it('keeps a file that became a picture while the cleanup ran', async () => {
+    const episode = media('episode');
+    const { service, db, deleted } = setup({
+      media: [episode],
+      posts: [post({ image: uses(episode) })],
+    });
+    const read = db.post.findMany.getMockImplementation()!;
+    db.post.findMany.mockImplementationOnce(async (query: any) => {
+      const found = await read(query);
+      db.media.rows[0].userPicture = [{ id: 'user-1' }];
+      return found;
+    });
+
+    await service.cleanupPublishedMedia();
+
+    expect(removed()).toEqual([]);
+    expect(deleted()).toEqual([]);
   });
 
   it('keeps the media row deleted when its file cannot be removed', async () => {
@@ -738,6 +1038,7 @@ describe('MediaService published media cleanup', () => {
       published: { count: 1, bytes: 100 },
       deleted: { count: 1, bytes: 100 },
       detached: { count: 1, bytes: 100 },
+      removed: { count: 0, bytes: 0 },
       unattached: { count: 1, bytes: 100 },
     };
     expect(await service.previewCleanup('org-a')).toEqual({
@@ -865,6 +1166,20 @@ describe('MediaService.unavailableMedia', () => {
         [gone.path, kept.path, live.path]
       )
     ).toEqual(['gone']);
+  });
+
+  it('names a file another organization cleaned by its path only', async () => {
+    mockStorage.fileSize.mockReset().mockResolvedValue(undefined);
+    const gone = media('gone', {
+      organizationId: 'org-b',
+      deletedAt: daysAgo(1),
+    });
+    const { service } = setup({ media: [gone] });
+
+    expect(await service.unavailableMedia('org-a', [], [gone.path])).toEqual([
+      'gone',
+    ]);
+    expect(await service.unavailableMedia('org-a', ['gone'], [])).toEqual([]);
   });
 
   it('trusts a deleted media of a storage that cannot look at its files', async () => {

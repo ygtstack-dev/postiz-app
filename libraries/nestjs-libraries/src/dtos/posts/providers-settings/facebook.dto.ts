@@ -1,4 +1,5 @@
 import {
+  IsByteLength,
   IsBoolean,
   IsDefined,
   IsIn,
@@ -147,8 +148,11 @@ export class FacebookDto {
   reels_mode?: 'auto' | 'videos';
 
   @IsOptional()
-  @ValidateIf((p) => !!p.captions)
+  @ValidateIf((p) => !!p.captions && p.post_type !== 'story')
   @IsString()
+  @IsByteLength(0, 200 * 1024, {
+    message: 'Captions can have up to 200 KB',
+  })
   @Matches(/-->/, {
     message: 'Captions must be the text of an SRT file, with timings',
   })
@@ -158,7 +162,7 @@ export class FacebookDto {
   })
   captions?: string;
 
-  @ValidateIf((p) => !!p.captions)
+  @ValidateIf((p) => !!p.captions && p.post_type !== 'story')
   @IsDefined()
   @Matches(/^[a-z]{2,3}_[A-Z]{2}$/, {
     message: 'Use a Facebook locale such as tr_TR',

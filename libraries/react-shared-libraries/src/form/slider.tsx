@@ -12,7 +12,7 @@ export const Slider: FC<{
   const { value, onChange, fill, label } = props;
   const change = useCallback(() => {
     onChange(value === 'on' ? 'off' : 'on');
-  }, [value]);
+  }, [value, onChange]);
   return (
     <div
       role="switch"

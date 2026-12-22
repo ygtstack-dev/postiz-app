@@ -5,13 +5,19 @@ import { ApiTags } from '@nestjs/swagger';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { ChannelVideosDto } from '@gitroom/nestjs-libraries/dtos/analytics/channel.videos.dto';
+import {
+  BestTimesDto,
+  ComparePostsDto,
+} from '@gitroom/nestjs-libraries/dtos/analytics/post.metrics.dto';
+import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
 
 @ApiTags('Analytics')
 @Controller('/analytics')
 export class AnalyticsController {
   constructor(
     private _integrationService: IntegrationService,
-    private _postsService: PostsService
+    private _postsService: PostsService,
+    private _postMetricsService: PostMetricsService
   ) {}
 
   @Get('/:integration')
@@ -47,6 +53,40 @@ export class AnalyticsController {
       integration,
       query.days || 30
     );
+  }
+
+  @Get('/:integration/compare')
+  async comparePosts(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: ComparePostsDto
+  ) {
+    return this._postMetricsService.compare(
+      org.id,
+      integration,
+      query.hours || 24
+    );
+  }
+
+  @Get('/:integration/best-times')
+  async bestTimes(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Query() query: BestTimesDto
+  ) {
+    return this._postMetricsService.bestTimes(
+      org.id,
+      integration,
+      query.timezone || 'UTC'
+    );
+  }
+
+  @Get('/post/:postId/history')
+  async postHistory(
+    @GetOrgFromRequest() org: Organization,
+    @Param('postId') postId: string
+  ) {
+    return this._postMetricsService.history(org.id, postId);
   }
 
   @Get('/post/:postId')

@@ -125,6 +125,14 @@ export class InstagramStandaloneProvider
     };
   }
 
+  async checkChannel(accessToken: string, integration: Integration) {
+    return instagramProvider.checkChannel(
+      accessToken,
+      integration,
+      'graph.instagram.com'
+    );
+  }
+
   async generateAuthUrl() {
     const state = makeSecureId(6);
     return {
@@ -324,6 +332,15 @@ export class InstagramStandaloneProvider
       accessToken,
       date,
       offset,
+      'graph.instagram.com'
+    );
+  }
+
+  async channelVideos(id: string, accessToken: string, days: number) {
+    return instagramProvider.channelVideos(
+      id,
+      accessToken,
+      days,
       'graph.instagram.com'
     );
   }

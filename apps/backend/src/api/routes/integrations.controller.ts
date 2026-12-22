@@ -161,6 +161,7 @@ export class IntegrationsController {
             refreshNeeded: p.refreshNeeded,
             isCustomFields: !!findIntegration.customFields,
             isChromeExtension: !!findIntegration.isChromeExtension,
+            isWeb3: !!findIntegration.isWeb3,
             ...(findIntegration.customFields
               ? { customFields: await findIntegration.customFields() }
               : {}),

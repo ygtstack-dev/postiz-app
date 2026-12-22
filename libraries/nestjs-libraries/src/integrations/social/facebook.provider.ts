@@ -2,6 +2,7 @@ import {
   AnalyticsBreakdown,
   AnalyticsData,
   AuthTokenDetails,
+  ChannelVideo,
   AutomationComment,
   AutomationEvent,
   AutomationWebhookRequest,
@@ -15,6 +16,9 @@ import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id'
 import dayjs from 'dayjs';
 import {
   BadBody,
+  Disconnect,
+  MAX_CHANNEL_VIDEOS,
+  RefreshToken,
   SocialAbstract,
   ValidityMedia,
   stripQuery,
@@ -26,6 +30,7 @@ import {
 import { DribbbleDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { Integration } from '@prisma/client';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import { chunk } from 'lodash';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { createHmac, timingSafeEqual } from 'crypto';
 import {
@@ -59,8 +64,10 @@ const clickNames = {
 // Editing the AI self-disclosure of a Page post only exists from v27.0
 const META_AI_DISCLOSURE_API_VERSION = 'v27.0';
 const AI_DISCLOSURE_TIMEOUT = 30_000;
-// Below the 8 minutes the blocking post() of the old workflows waits
-const AI_VIDEO_WAIT = 7 * 60 * 1000;
+// Below the 30 minutes the workflow asks for a verdict. The blocking post() of
+// the old workflows has 10 minutes for this and for what follows it.
+const VIDEO_WAIT = 25 * 60 * 1000;
+const BLOCKING_VIDEO_WAIT = 5 * 60 * 1000;
 // The Reels Publishing API only takes videos of 3 to 90 seconds
 const REEL_MIN_SECONDS = 3;
 const REEL_MAX_SECONDS = 90;
@@ -283,6 +290,15 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       };
     }
 
+    // the shape, the resolution, the length and the frame rate of a Reel
+    if (/\b(1363040|1363127|1363128|1363129)\b/.test(body)) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'Facebook does not take this video as a Reel. A Reel has at least 540 x 960 pixels, 24 to 60 frames a second and 3 to 90 seconds. Change the video, or set the video format to Page video',
+      };
+    }
+
     if (body.indexOf('4854002') > -1) {
       return {
         type: 'bad-body' as const,
@@ -361,6 +377,14 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       picture: '',
       username: '',
     };
+  }
+
+  async checkChannel(accessToken: string, integration: Integration) {
+    await this.fetch(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${integration.internalId}?fields=id&access_token=${accessToken}`,
+      undefined,
+      'check channel'
+    );
   }
 
   async generateAuthUrl() {
@@ -739,7 +763,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<PendingCheckResponse> {
     if (pendingData.postType === 'video') {
-      return this.checkAiVideoStatus(accessToken, pendingData);
+      return this.checkVideoStatus(accessToken, pendingData);
     }
 
     if (pendingData.postType === 'reel') {
@@ -805,71 +829,93 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     integration: Integration
   ): Promise<PendingCheckResponse> {
     if (pendingData.postType === 'video') {
-      // videos that were already waiting carry no flag: all of them had the label
-      if (pendingData.madeWithAi !== false) {
-        await this.markVideoAsAiGenerated(
-          integration.internalId,
+      const note = this.refusedNote('Facebook', [
+        // videos that were already waiting carry no flag: all of them had the label
+        pendingData.madeWithAi !== false
+          ? await this.markVideoAsAiGenerated(
+              integration.internalId,
+              pendingData.videoId,
+              accessToken
+            )
+          : undefined,
+        await this.setVideoCover(
           pendingData.videoId,
+          pendingData.thumbnail,
           accessToken
-        );
-      }
-
-      await this.setVideoCover(
-        pendingData.videoId,
-        pendingData.thumbnail,
-        accessToken
-      );
-      await this.setVideoCaptions(
-        pendingData.videoId,
-        pendingData,
-        accessToken
-      );
+        ),
+        await this.setVideoCaptions(
+          pendingData.videoId,
+          pendingData,
+          accessToken
+        ),
+      ]);
 
       return {
         status: 'completed',
         postId: pendingData.videoId,
         releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
+        note,
       };
     }
 
     if (pendingData.postType === 'reel' && pendingData.published) {
-      await this.setVideoCover(
-        pendingData.videoId,
-        pendingData.thumbnail,
-        accessToken
-      );
-      await this.setVideoCaptions(
-        pendingData.videoId,
-        pendingData,
-        accessToken
-      );
+      const note = this.refusedNote('Facebook', [
+        await this.setVideoCover(
+          pendingData.videoId,
+          pendingData.thumbnail,
+          accessToken
+        ),
+        await this.setVideoCaptions(
+          pendingData.videoId,
+          pendingData,
+          accessToken
+        ),
+      ]);
 
       return {
         status: 'completed',
         postId: pendingData.videoId,
         releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
+        note,
       };
     }
 
     if (pendingData.postType === 'reel') {
-      await this.fetch(
-        `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${integration.internalId}/video_reels?access_token=${accessToken}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
+      try {
+        await this.fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${integration.internalId}/video_reels?access_token=${accessToken}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              upload_phase: 'finish',
+              video_id: pendingData.videoId,
+              video_state: 'PUBLISHED',
+              description: pendingData.description,
+              ...(pendingData.title ? { title: pendingData.title } : {}),
+              ...(pendingData.madeWithAi ? { is_ai_generated: true } : {}),
+            }),
           },
-          body: JSON.stringify({
-            upload_phase: 'finish',
-            video_id: pendingData.videoId,
-            video_state: 'PUBLISHED',
-            description: pendingData.description,
-            ...(pendingData.title ? { title: pendingData.title } : {}),
-            ...(pendingData.madeWithAi ? { is_ai_generated: true } : {}),
-          }),
-        },
-        'publish reel'
-      );
+          'publish reel'
+        );
+      } catch (err) {
+        // the next status check sends it again
+        if (this.isRequestLimit(err)) {
+          return { status: 'pending', pendingData };
+        }
+
+        // Facebook can take the call and still answer it with an error. A call
+        // that broke off is left to the next status check.
+        if (
+          !(err instanceof BadBody) ||
+          (this.isGraphRefusal(err) &&
+            !(await this.mayPublishReel(accessToken, pendingData.videoId!)))
+        ) {
+          throw err;
+        }
+      }
 
       return {
         status: 'pending',
@@ -977,16 +1023,23 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         integration
       );
 
-      if (check.status === 'pending') {
+      const waited =
+        pendingData.postType === 'video' &&
+        Date.now() - started > BLOCKING_VIDEO_WAIT;
+      if (check.status === 'pending' && !waited) {
         pendingData = check.pendingData;
         await timer(10000);
         continue;
       }
 
       const result =
-        check.status === 'ready'
-          ? await this.finalizePost(accessToken, check.pendingData, integration)
-          : check;
+        check.status === 'completed'
+          ? check
+          : await this.finalizePost(
+              accessToken,
+              check.pendingData,
+              integration
+            );
 
       if (result.status === 'completed') {
         return [
@@ -995,11 +1048,15 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             postId: result.postId,
             releaseURL: result.releaseURL,
             status: 'success',
+            note: result.note,
           },
         ];
       }
 
       pendingData = result.pendingData;
+      if (pendingData.postType === 'reel') {
+        await timer(10000);
+      }
     }
   }
 
@@ -1007,8 +1064,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
   // self-disclosure as an edit of the published post. The post is live at this
   // point, so never fail (and risk re-publishing) it over the label - a call
   // that stalls would do the same through the activity timeout, hence the
-  // deadline.
-  private async markAsAiGenerated(postId: string, accessToken: string) {
+  // deadline. Returns what Facebook refused, like the two setters below.
+  private async markAsAiGenerated(
+    postId: string,
+    accessToken: string
+  ): Promise<string | undefined> {
     try {
       await this.fetch(
         `https://graph.facebook.com/${META_AI_DISCLOSURE_API_VERSION}/${postId}?access_token=${accessToken}`,
@@ -1030,30 +1090,23 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         facebook: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the AI label';
     }
   }
 
-  // The video is live (or about to be) at this point, so this never fails or
-  // leaves the post unconfirmed: without a verdict in time it completes
-  // without the label.
-  private async checkAiVideoStatus(
+  // Facebook took the video, so this never leaves the post unconfirmed:
+  // without a verdict in time finalizePost tries what is left once and
+  // completes with a note. Only a video Facebook gave up on fails the post.
+  private async checkVideoStatus(
     accessToken: string,
     pendingData: {
       videoId?: string;
       started?: number;
-      madeWithAi?: boolean;
-      captions?: string;
-      captionsLanguage?: string;
     }
   ): Promise<PendingCheckResponse> {
-    const completed = {
-      status: 'completed' as const,
-      postId: pendingData.videoId,
-      releaseURL: 'https://www.facebook.com/reel/' + pendingData.videoId,
-    };
-
+    let status: any;
     try {
-      const { status } = await (
+      ({ status } = await (
         await this.fetch(
           `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${pendingData.videoId}?fields=status&access_token=${accessToken}`,
           {
@@ -1063,37 +1116,25 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           0,
           true
         )
-      ).json();
-
-      if (status?.video_status === 'ready') {
-        return { status: 'ready', pendingData };
-      }
-
-      if (status?.video_status === 'error') {
-        return completed;
-      }
+      ).json());
     } catch (err) {
       // a failed check is tried again on the next one
     }
 
-    if (Date.now() - pendingData.started > AI_VIDEO_WAIT) {
-      if (pendingData.madeWithAi !== false) {
-        console.warn(
-          'Facebook did not add the AI generated label to the post',
-          {
-            postId: pendingData.videoId,
-            message: 'The video was not ready in time',
-          }
-        );
-      }
-      if (pendingData.captions) {
-        console.warn('Facebook did not add the captions to the video', {
-          videoId: pendingData.videoId,
-          language: pendingData.captionsLanguage,
-          message: 'The video was not ready in time',
-        });
-      }
-      return completed;
+    if (status?.video_status === 'error') {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify({ status }),
+        '{}',
+        'Facebook could not process the video'
+      );
+    }
+
+    if (
+      status?.video_status === 'ready' ||
+      Date.now() - pendingData.started > VIDEO_WAIT
+    ) {
+      return { status: 'ready', pendingData };
     }
 
     return { status: 'pending', pendingData };
@@ -1106,7 +1147,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     id: string,
     videoId: string,
     accessToken: string
-  ) {
+  ): Promise<string | undefined> {
     try {
       const { post_id } = await (
         await this.fetch(
@@ -1122,13 +1163,14 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         throw new Error('Facebook returned no post id for the video');
       }
 
-      await this.markAsAiGenerated(`${id}_${post_id}`, accessToken);
+      return await this.markAsAiGenerated(`${id}_${post_id}`, accessToken);
     } catch (err) {
       console.warn('Facebook did not add the AI generated label to the post', {
         postId: videoId,
         facebook: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the AI label';
     }
   }
 
@@ -1138,7 +1180,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     videoId: string,
     thumbnail: string | undefined,
     accessToken: string
-  ) {
+  ): Promise<string | undefined> {
     if (!thumbnail) {
       return;
     }
@@ -1167,6 +1209,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         facebook: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the cover';
     }
   }
 
@@ -1287,7 +1330,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     videoId: string,
     pendingData: { captions?: string; captionsLanguage?: string },
     accessToken: string
-  ) {
+  ): Promise<string | undefined> {
     if (!pendingData.captions || !pendingData.captionsLanguage) {
       return;
     }
@@ -1304,6 +1347,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         facebook: (err as any)?.details?.[0]?.json,
         message: (err as any)?.message,
       });
+      return 'the captions';
     }
   }
 
@@ -1316,6 +1360,43 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       /"code":\s*100\b/.test(json) &&
       /"error_subcode":\s*33\b/.test(json)
     );
+  }
+
+  private graphErrorCode(err: unknown) {
+    const json = String((err as any)?.details?.[0]?.json || '');
+    return err instanceof BadBody && +(json.match(/"code":\s*(\d+)/)?.[1] || 0);
+  }
+
+  private isRequestLimit(err: unknown) {
+    return [4, 17, 32, 613].includes(this.graphErrorCode(err) || 0);
+  }
+
+  // An answer of the Graph API itself, and none that asks to try again: 1 and 2
+  // are temporary
+  private isGraphRefusal(err: unknown) {
+    const code = this.graphErrorCode(err);
+    return !!code && ![1, 2].includes(code) && !this.isRequestLimit(err);
+  }
+
+  // Whether the Reel goes live, or nothing tells that it does not: a post
+  // wrongly marked as failed would be published a second time
+  private async mayPublishReel(accessToken: string, videoId: string) {
+    try {
+      const { status } = await (
+        await this.fetch(
+          `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}?fields=status&access_token=${accessToken}`,
+          undefined,
+          '',
+          0,
+          true
+        )
+      ).json();
+      return ['in_progress', 'complete'].includes(
+        status?.publishing_phase?.status
+      );
+    } catch (err) {
+      return true;
+    }
   }
 
   // Once the finish call went through (even when its answer was lost), the
@@ -1342,7 +1423,14 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         )
       ).json());
     } catch (err) {
-      if (this.isReelNotReadableYet(err)) {
+      // an unreadable status says nothing about the Reel, after the finish call
+      // only a token or a channel that is refused ends the wait
+      if (
+        this.isReelNotReadableYet(err) ||
+        (pendingData.finished
+          ? !(err instanceof RefreshToken || err instanceof Disconnect)
+          : err instanceof BadBody && !this.isGraphRefusal(err))
+      ) {
         return { status: 'pending', pendingData };
       }
       throw err;
@@ -1408,7 +1496,10 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
 
     const path = post.media![0].path;
-    const duration = await this.videoDuration(path, this.identifier);
+    const duration = await this.videoDuration(
+      this.storedMediaPath(path),
+      this.identifier
+    );
     if (duration === undefined) {
       console.warn(
         'Facebook could not read the video length, publishing it as a Page video',
@@ -1502,6 +1593,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     let finalId = '';
     let finalUrl = '';
+    let refused: string | undefined;
     if (hasExtension(firstPost?.media?.[0]?.path, 'mp4')) {
       const {
         id: videoId,
@@ -1555,7 +1647,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         ];
       }
 
-      await this.setVideoCover(
+      refused = await this.setVideoCover(
         videoId,
         firstPost.media![0].thumbnail,
         accessToken
@@ -1675,7 +1767,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       finalId = postId;
 
       if (this.assetBoolean(firstPost?.settings?.made_with_ai)) {
-        await this.markAsAiGenerated(postId, accessToken);
+        refused = await this.markAsAiGenerated(postId, accessToken);
       }
     }
 
@@ -1685,6 +1777,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         postId: finalId,
         releaseURL: finalUrl,
         status: 'success',
+        note: this.refusedNote('Facebook', [refused]),
       },
     ];
   }
@@ -1795,6 +1888,74 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         })),
       })) || []
     );
+  }
+
+  // Facebook documents no list of the videos of a Page to read, so the videos
+  // are taken from its published posts, newest first
+  async channelVideos(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ChannelVideo[]> {
+    const posts: any[] = [];
+    let url = `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${id}/published_posts?fields=id,created_time,message,permalink_url,full_picture,attachments{media_type,target}&since=${dayjs()
+      .subtract(days, 'day')
+      .unix()}&limit=100&access_token=${accessToken}`;
+
+    while (url && posts.length < MAX_CHANNEL_VIDEOS) {
+      const { data, paging } = await (
+        await this.fetch(url, undefined, 'page video list')
+      ).json();
+      posts.push(
+        ...(data || []).filter(
+          (post: any) =>
+            post.attachments?.data?.[0]?.media_type === 'video' &&
+            post.attachments.data[0].target?.id
+        )
+      );
+      url = paging?.next || '';
+    }
+
+    const videos: ChannelVideo[] = [];
+    for (const page of chunk(posts.slice(0, MAX_CHANNEL_VIDEOS), 10)) {
+      videos.push(
+        ...(await Promise.all(
+          page.map((post) => this.channelVideo(accessToken, post))
+        ))
+      );
+    }
+    return videos;
+  }
+
+  private async channelVideo(
+    accessToken: string,
+    post: any
+  ): Promise<ChannelVideo> {
+    const id = String(post.attachments.data[0].target.id);
+    // empty when Facebook gives no metrics of the video
+    const metrics = await this.videoPostAnalytics(
+      accessToken,
+      id,
+      dayjs().format('YYYY-MM-DD')
+    );
+    const count = (...keys: string[]) => {
+      const total = metrics.find((metric) => keys.includes(metric.key!))
+        ?.data?.[0]?.total;
+      return total === undefined ? null : Number(total);
+    };
+
+    return {
+      id,
+      title: [...(post.message || '')].slice(0, 150).join(''),
+      create_time: dayjs(post.created_time).toISOString(),
+      duration: null,
+      share_url: post.permalink_url || null,
+      cover_image_url: post.full_picture || null,
+      view_count: count('plays', 'views'),
+      like_count: count('reactions'),
+      comment_count: count('comments'),
+      share_count: count('shares'),
+    };
   }
 
   async postAnalytics(

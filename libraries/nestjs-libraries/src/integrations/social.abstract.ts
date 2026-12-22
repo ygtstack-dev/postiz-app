@@ -65,6 +65,9 @@ export function truncateForTemporal(value: any, max: number): string {
   return `${str.slice(0, max)}… [truncated ${str.length - max} chars]`;
 }
 
+// The newest videos of a channel a provider lists, each may cost it a request
+export const MAX_CHANNEL_VIDEOS = 200;
+
 export class RefreshToken extends ApplicationFailure {
   constructor(identifier: string, json: string, body: BodyInit, message = '') {
     super(
@@ -254,6 +257,17 @@ export abstract class SocialAbstract {
       '{}',
       'Unknown Error'
     );
+  }
+
+  // The note of a post that is live although the platform refused a part of it
+  // (its captions, its cover...), undefined when it took everything
+  protected refusedNote(platform: string, refused: (string | undefined)[]) {
+    const parts = refused.filter(Boolean);
+    return parts.length
+      ? `Your post is live, but ${platform} did not take ${parts.join(
+          ' and '
+        )}. Please add what is missing on ${platform}.`
+      : undefined;
   }
 
   // axios flavor of the SSRF-safe dispatcher that `this.fetch` applies - for

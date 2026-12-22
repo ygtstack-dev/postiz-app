@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Context } from '@temporalio/activity';
 import {
   Activity,
   ActivityMethod,
@@ -17,7 +18,6 @@ import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integration
 import { timer } from '@gitroom/helpers/utils/timer';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
-import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { TypedSearchAttributes } from '@temporalio/common';
 import {
   organizationId,
@@ -114,6 +114,11 @@ export class PostActivity {
   }
 
   @ActivityMethod()
+  async checkUpcomingPosts({ cursor }: { cursor?: string }) {
+    return this._postService.checkUpcomingPosts(cursor);
+  }
+
+  @ActivityMethod()
   async searchForMissingThreeHoursPosts() {
     const list = await this._postService.searchForMissingThreeHoursPosts();
     for (const post of list) {
@@ -123,34 +128,11 @@ export class PostActivity {
         continue;
       }
 
-      await this._temporalService.client
-        .getRawClient()
-        .workflow.signalWithStart('postWorkflowV113', {
-          workflowId: `post_${post.id}`,
-          taskQueue: 'main',
-          signal: 'poke',
-          workflowIdConflictPolicy: 'USE_EXISTING',
-          signalArgs: [],
-          args: [
-            {
-              taskQueue: post.integration.providerIdentifier
-                .split('-')[0]
-                .toLowerCase(),
-              postId: post.id,
-              organizationId: post.organizationId,
-            },
-          ],
-          typedSearchAttributes: new TypedSearchAttributes([
-            {
-              key: postIdSearchParam,
-              value: post.id,
-            },
-            {
-              key: organizationId,
-              value: post.organizationId,
-            },
-          ]),
-        });
+      await this._postService.ensureWorkflow(
+        post.integration.providerIdentifier.split('-')[0].toLowerCase(),
+        post.id,
+        post.organizationId
+      );
     }
   }
 
@@ -579,6 +561,30 @@ export class PostActivity {
   @ActivityMethod()
   async changeState(id: string, state: State, err?: any, body?: any) {
     await this._postService.changeState(id, state, err, body);
+    if (state === 'ERROR') {
+      await this.sendFailedWebhooks(id, err);
+    }
+  }
+
+  // Best-effort like sendWebhooks, the state of the post is already stored
+  private async sendFailedWebhooks(id: string, err: any) {
+    try {
+      const failed = await this._postService.failedPost(id, err);
+      if (!failed) {
+        return;
+      }
+
+      const { organizationId: orgId, ...post } = failed;
+      await this._webhookService.notify(
+        orgId,
+        'post.failed',
+        post.integration.id,
+        Context.current().info.workflowExecution.runId,
+        async () => [post]
+      );
+    } catch (e) {
+      /**empty**/
+    }
   }
 
   @ActivityMethod()
@@ -596,47 +602,18 @@ export class PostActivity {
     // Webhooks are best-effort and run after the post already published, so a
     // failure here must not fail the workflow.
     try {
-      const webhooks = (await this._webhookService.getWebhooks(orgId)).filter(
-        (f) => {
-          return (
-            f.integrations.length === 0 ||
-            f.integrations.some((i) => i.integration.id === integrationId)
-          );
-        }
-      );
-
-      if (webhooks.length === 0) {
-        return;
-      }
-
-      const post = await this._postService.getPostByForWebhookId(
-        postId,
-        integrationId
-      );
-      await Promise.all(
-        webhooks.map(async (webhook) => {
-          try {
-            // webhook.url is validated at save time, but DNS can change
-            // between then and now - pin resolution like every other
-            // user-influenced outbound request.
-            await fetch(webhook.url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-              },
-              body: JSON.stringify(post),
-              // @ts-ignore — undici option, not in lib.dom fetch types
-              dispatcher: getSsrfSafeDispatcher(),
-            });
-          } catch (e) {
-            /**empty**/
-          }
-        })
+      await this._webhookService.notify(
+        orgId,
+        'post.published',
+        integrationId,
+        Context.current().info.workflowExecution.runId,
+        () => this._postService.getPostByForWebhookId(postId, integrationId)
       );
     } catch (err) {
       /**empty**/
     }
   }
+
   @ActivityMethod()
   async processPlug(data: {
     plugId: string;

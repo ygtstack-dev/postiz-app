@@ -32,8 +32,11 @@ const { fileTypeFromBuffer } = require('file-type');
 export const CHUNKS_DIRECTORY = '.chunks';
 
 const MB = 1024 * 1024;
-const KEEP_FREE = 5 * 1024 * MB;
+export const KEEP_FREE = 5 * 1024 * MB;
 const EXPIRE_SECONDS = 24 * 60 * 60;
+const MAX_OPEN_UPLOADS = 50;
+// of the free disk space, for the unfinished uploads of one organization
+const MAX_SHARE = 3 / 4;
 const COMPLETE_WAIT = 40 * 1000;
 
 type Session = {
@@ -79,10 +82,6 @@ export class ChunkedUpload {
     await this.removeStale();
 
     const id = randomBytes(16).toString('hex');
-    const reserved = reserving.then(() => this.reserve(id, size));
-    reserving = reserved.catch(() => {});
-    await reserved;
-
     const session: Session = {
       org,
       size,
@@ -90,12 +89,9 @@ export class ChunkedUpload {
       parts: Math.ceil(size / UPLOAD_PART_SIZE),
       ...(name ? { name } : {}),
     };
-    await ioRedis.set(
-      sessionKey(id),
-      JSON.stringify(session),
-      'EX',
-      EXPIRE_SECONDS
-    );
+    const reserved = reserving.then(() => this.reserve(id, session));
+    reserving = reserved.catch(() => {});
+    await reserved;
 
     return { id, size, partSize: session.partSize, parts: session.parts };
   }
@@ -162,8 +158,12 @@ export class ChunkedUpload {
       transform(chunk: Buffer, _encoding, callback) {
         received += chunk.length;
         if (received > size) {
+          // read on without keeping it: ending the pipeline closes the
+          // connection before the sender gets the answer
           return callback(
-            new BadRequestException(`Part ${part} has to be ${size} bytes.`)
+            received > size + session.partSize
+              ? new BadRequestException(`Part ${part} has to be ${size} bytes.`)
+              : null
           );
         }
         hash.update(chunk);
@@ -403,28 +403,64 @@ export class ChunkedUpload {
     }
   }
 
-  // one at a time, so each sees the space the others already took
-  private async reserve(id: string, size: number) {
-    if ((await this.freeSpace()) - size < KEEP_FREE) {
+  // one at a time, so each sees the uploads and the space the others took
+  private async reserve(id: string, session: Session) {
+    const { org, size } = session;
+    const own: string[] = [];
+    for (const name of await readdir(this.stagingPath())) {
+      const other = JSON.parse((await ioRedis.get(sessionKey(name))) || 'null');
+      if (other?.org === org) {
+        own.push(name);
+      }
+    }
+    if (own.length >= MAX_OPEN_UPLOADS) {
+      throw new HttpException(
+        `There are already ${MAX_OPEN_UPLOADS} unfinished uploads. Finish or abort one of them first.`,
+        429
+      );
+    }
+
+    const free = (await this.freeSpace()) - KEEP_FREE;
+    if (free < size) {
       throw new HttpException(
         'There is not enough disk space left for this file.',
         507
       );
     }
+    // a single file may take more, a small disk still has room for it
+    const coming = await this.coming(own);
+    if (own.length && coming + size > (free + coming) * MAX_SHARE) {
+      throw new HttpException(
+        'Your unfinished uploads already need most of the free disk space. Finish or abort one of them first.',
+        429
+      );
+    }
     await writeFile(this.stagingPath(id), '', { flag: 'wx' });
     await truncate(this.stagingPath(id), size);
+    await ioRedis.set(
+      sessionKey(id),
+      JSON.stringify(session),
+      'EX',
+      EXPIRE_SECONDS
+    );
   }
 
   private async freeSpace() {
     const { bavail, bsize } = await statfs(this.stagingPath());
+    const all = await readdir(this.stagingPath());
+    return bavail * bsize - (await this.coming(all));
+  }
+
+  // the bytes of these uploads that are reserved and have not arrived yet
+  private async coming(names: string[]) {
     let coming = 0;
-    for (const name of await readdir(this.stagingPath())) {
+    for (const name of names) {
       const file = await stat(this.stagingPath(name)).catch(
         (): undefined => undefined
       );
       coming += file ? Math.max(0, file.size - file.blocks * 512) : 0;
     }
-    return bavail * bsize - coming;
+    return coming;
   }
 
   private async session(org: string, id: string): Promise<Session> {

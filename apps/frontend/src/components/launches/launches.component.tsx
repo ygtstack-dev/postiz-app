@@ -32,6 +32,7 @@ import { NewPost } from '@gitroom/frontend/components/launches/new.post';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import {
   ReconnectFeature,
+  useReconnectLink,
   suggestedFeatures,
   useReconnectSuggested,
 } from '@gitroom/frontend/components/launches/reconnect.suggested';
@@ -581,6 +582,7 @@ export const LaunchesComponent = () => {
     []
   );
   const extensionConnect = useExtensionConnect();
+  const reconnectLink = useReconnectLink();
   const refreshChannel = useCallback(
     (
         integration: Integration & {
@@ -618,17 +620,9 @@ export const LaunchesComponent = () => {
           return;
         }
 
-        const { url } = await (
-          await fetch(
-            `/integrations/social/${integration.identifier}?refresh=${integration.internalId}`,
-            {
-              method: 'GET',
-            }
-          )
-        ).json();
-        window.location.href = url;
+        await reconnectLink(integration);
       },
-    []
+    [reconnectLink]
   );
   useEffect(() => {
     if (typeof window === 'undefined') {

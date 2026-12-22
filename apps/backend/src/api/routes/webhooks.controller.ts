@@ -17,7 +17,6 @@ import {
   OnlyURL, UpdateDto, WebhooksDto
 } from '@gitroom/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
-import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 
 @ApiTags('Webhooks')
 @Controller('/webhooks')
@@ -54,20 +53,25 @@ export class WebhookController {
     return this._webhooksService.deleteWebhook(org.id, id);
   }
 
-  @Post('/send')
-  async sendWebhook(@Body() body: any, @Query() query: OnlyURL) {
-    try {
-      await fetch(query.url, {
-        method: 'POST',
-        body: JSON.stringify(body),
-        headers: { 'Content-Type': 'application/json' },
-        // @ts-ignore — undici option, not in lib.dom fetch types
-        dispatcher: getSsrfSafeDispatcher(),
-      });
-    } catch (err) {
-      /** sent **/
-    }
+  @Post('/:id/secret')
+  async createSecret(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    return this._webhooksService.createSecret(org.id, id);
+  }
 
-    return { send: true };
+  @Post('/send')
+  async sendWebhook(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: any,
+    @Query() query: OnlyURL
+  ) {
+    try {
+      await this._webhooksService.sendTest(org.id, query, body);
+      return { send: true };
+    } catch (err) {
+      return { send: false };
+    }
   }
 }

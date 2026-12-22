@@ -1,8 +1,8 @@
 'use client';
 
-import { FC, forwardRef, useCallback, useState } from 'react';
+import { forwardRef } from 'react';
 import clsx from 'clsx';
-import { useFormContext, useWatch } from 'react-hook-form';
+import { useFormContext } from 'react-hook-form';
 export const Checkbox = forwardRef<
   null,
   {
@@ -26,7 +26,7 @@ export const Checkbox = forwardRef<
   const watch = disableForm ? false : form.watch(props.name!);
   const val = watch || checked;
 
-  const changeStatus = useCallback(() => {
+  const changeStatus = () => {
     props?.onChange?.({
       target: {
         name: props.name!,
@@ -42,7 +42,7 @@ export const Checkbox = forwardRef<
         },
       });
     }
-  }, [val]);
+  };
   return (
     <div className="flex gap-[10px]">
       <div

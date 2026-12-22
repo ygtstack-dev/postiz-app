@@ -4,6 +4,7 @@ import {
   AnalyticsBreakdownItem,
   AnalyticsMetric,
   formatMetric,
+  formatShare,
   useAnalyticsLabel,
 } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
 
@@ -60,7 +61,7 @@ const Meter: FC<{ breakdown: AnalyticsBreakdownItem }> = ({ breakdown }) => {
               {format(part.total)}
             </div>
             <div className="w-[44px] text-end tabular-nums text-textItemBlur">
-              {Math.round((part.total / sum) * 100)}%
+              {formatShare(part.total / sum)}
             </div>
           </div>
         ))}

@@ -20,6 +20,7 @@ import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { automationsEnabled } from '@gitroom/helpers/utils/automations.enabled';
 import {
   BadBody,
+  Disconnect,
   NotEnoughScopes,
   RefreshToken,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
@@ -468,6 +469,33 @@ export class IntegrationService {
     return videos;
   }
 
+  // Why the channel cannot publish, undefined when it can or when the platform
+  // did not say. It only looks: a refresh that fails would mark the channel.
+  async channelProblem(orgId: string, id: string) {
+    const integration =
+      await this._integrationRepository.getActiveIntegrationById(id, orgId);
+    if (!integration) {
+      return 'the channel is no longer connected';
+    }
+    if (integration.disabled) {
+      return 'the channel is disabled';
+    }
+    if (integration.refreshNeeded || integration.inBetweenSteps) {
+      return 'the channel has to be reconnected';
+    }
+
+    try {
+      await this._integrationManager
+        .getSocialIntegration(integration.providerIdentifier)
+        ?.checkChannel?.(integration.token, integration);
+    } catch (err) {
+      if (err instanceof RefreshToken || err instanceof Disconnect) {
+        return 'the platform no longer accepts the channel, it has to be reconnected';
+      }
+    }
+    return undefined;
+  }
+
   private refuseUnavailableChannel(integration: Integration) {
     if (
       integration.disabled ||
@@ -485,7 +513,9 @@ export class IntegrationService {
     }
   }
 
-  // The stored token, or a new one when it expired or the platform refused it
+  // The stored token, or a new one when it expired or the platform refused it.
+  // Quiet: a refresh that fails here, for a network error too, says nothing
+  // about the posts of the channel.
   private async channelToken(
     integration: Integration,
     provider: SocialProvider,
@@ -499,7 +529,11 @@ export class IntegrationService {
       return integration.token;
     }
 
-    const refresh = await this._refreshIntegrationService.refresh(integration);
+    const refresh = await this._refreshIntegrationService.refresh(
+      integration,
+      '',
+      true
+    );
     if (!refresh) {
       throw new HttpException(
         {

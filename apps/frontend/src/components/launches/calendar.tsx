@@ -849,6 +849,7 @@ export const CalendarColumn: FC<{
     currentHour,
   } = useCalendar();
   const modal = useModals();
+  const toaster = useToaster();
   const fetch = useFetch();
 
   // Use shared post actions hook
@@ -976,19 +977,37 @@ export const CalendarColumn: FC<{
       if (!item.interval) {
         changeDate(item.id, getDate);
       }
-      const { status } = await fetch(`/posts/${item.id}/date`, {
+      const response = await fetch(`/posts/${item.id}/date`, {
         method: 'PUT',
         body: JSON.stringify({
           date: getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
           action,
         }),
-      });
-      if (status !== 500) {
-        if (item.interval || action === 'schedule') {
-          reloadCalendarView();
-          return;
+      }).catch(() => null);
+      if (!response?.ok) {
+        // the reload alone leaves it there, its answer equals the last one
+        if (!item.interval && post) {
+          changeDate(item.id, fromUtc(post.publishDate));
         }
+        reloadCalendarView();
+        const { code, message } = response
+          ? await response.json().catch(() => ({}))
+          : ({} as any);
+        toaster.show(
+          code === 'media_deleted'
+            ? t(
+                'post_media_deleted',
+                'A file of this post was deleted from the media library. Remove it and choose the file again.'
+              )
+            : typeof message === 'string'
+            ? message
+            : t('post_save_failed', 'Could not save the post'),
+          'warning'
+        );
         return;
+      }
+      if (item.interval || action === 'schedule') {
+        reloadCalendarView();
       }
     },
     collect: (monitor) => ({
@@ -1282,6 +1301,7 @@ export const CalendarItem: FC<{
     tags: {
       tag: Tags;
     }[];
+    hasVideo?: boolean;
   };
 }> = memo((props) => {
   const t = useT();
@@ -1313,7 +1333,8 @@ export const CalendarItem: FC<{
     !!channel?.uploadCaptions &&
     state === 'PUBLISHED' &&
     !!post.releaseId &&
-    post.releaseId !== 'missing';
+    post.releaseId !== 'missing' &&
+    !!post.hasVideo;
   const showCreationMethodBadge =
     user?.impersonate &&
     post.creationMethod &&

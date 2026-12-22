@@ -6,6 +6,16 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { Textarea } from '@gitroom/react/form/textarea';
 import { Input } from '@gitroom/react/form/input';
 
+// Turkish subtitle programs on Windows save windows-1254, never valid UTF-8
+export const readSrt = async (file: File) => {
+  const bytes = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1254').decode(bytes);
+  }
+};
+
 export const SrtCaptions: FC<{
   languagePlaceholder: string;
   withName?: boolean;
@@ -22,7 +32,7 @@ export const SrtCaptions: FC<{
         return;
       }
 
-      setValue('captions', await file.text(), {
+      setValue('captions', await readSrt(file), {
         shouldDirty: true,
         shouldValidate: true,
       });

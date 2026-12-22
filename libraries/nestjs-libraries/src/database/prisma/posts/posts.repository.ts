@@ -12,6 +12,7 @@ import { GetPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.dto'
 import { GetPostsListDto } from '@gitroom/nestjs-libraries/dtos/posts/get.posts.list.dto';
 import { SearchPostsDto } from '@gitroom/nestjs-libraries/dtos/posts/search.posts.dto';
 import striptags from 'striptags';
+import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import dayjs from 'dayjs';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
@@ -29,6 +30,25 @@ dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
+
+// A post as every webhook event carries it
+const webhookPost = {
+  id: true,
+  content: true,
+  publishDate: true,
+  releaseURL: true,
+  state: true,
+  note: true,
+  integration: {
+    select: {
+      id: true,
+      name: true,
+      providerIdentifier: true,
+      picture: true,
+      type: true,
+    },
+  },
+};
 
 @Injectable()
 export class PostsRepository {
@@ -85,6 +105,53 @@ export class PostsRepository {
           },
         },
         publishDate: true,
+      },
+    });
+  }
+
+  // Posts still waiting well after their time, on a channel that can publish.
+  // The search for missing posts gives them up after two days. A repeating
+  // post keeps its first date.
+  countOverduePosts(hours: number) {
+    return this._post.model.post.count({
+      where: {
+        integration: {
+          refreshNeeded: false,
+          inBetweenSteps: false,
+          disabled: false,
+          deletedAt: null,
+        },
+        publishDate: {
+          gte: dayjs.utc().subtract(2, 'day').toDate(),
+          lt: dayjs.utc().subtract(hours, 'hour').toDate(),
+        },
+        intervalInDays: null,
+        state: 'QUEUE',
+        deletedAt: null,
+        parentPostId: null,
+      },
+    });
+  }
+
+  getUpcomingPosts(hours: number, take: number, cursor?: string) {
+    return this._post.model.post.findMany({
+      where: {
+        publishDate: {
+          gt: dayjs.utc().toDate(),
+          lte: dayjs.utc().add(hours, 'hour').toDate(),
+        },
+        state: 'QUEUE',
+        deletedAt: null,
+        parentPostId: null,
+      },
+      orderBy: {
+        id: 'asc',
+      },
+      take,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      select: {
+        ...webhookPost,
+        organizationId: true,
       },
     });
   }
@@ -259,6 +326,7 @@ export class PostsRepository {
       group: true,
       creationMethod: true,
       settings: true,
+      image: true,
       tags: {
         where: {
           tag: {
@@ -316,9 +384,10 @@ export class PostsRepository {
     const rangeEnd = dayjs.utc(endDate);
     const result: any[] = [];
 
-    for (const row of list) {
+    for (const { image, ...row } of list) {
       const post = {
         ...row,
+        hasVideo: hasExtension(image, 'mp4'),
         // the stored error stays on the row after a retry succeeds
         error:
           row.state === 'ERROR'
@@ -430,6 +499,7 @@ export class PostsRepository {
           intervalInDays: true,
           group: true,
           creationMethod: true,
+          image: true,
           tags: {
             where: {
               tag: {
@@ -454,7 +524,10 @@ export class PostsRepository {
     ]);
 
     return {
-      posts,
+      posts: posts.map(({ image, ...post }) => ({
+        ...post,
+        hasVideo: hasExtension(image, 'mp4'),
+      })),
       total,
       page,
       limit,
@@ -587,6 +660,7 @@ export class PostsRepository {
             group: true,
             integrationId: true,
             creationMethod: true,
+            image: true,
             tags: {
               where: {
                 tag: {
@@ -615,7 +689,11 @@ export class PostsRepository {
           (p) => p.group === k.group && p.integrationId === k.integrationId
         )
       )
-      .filter((p) => p);
+      .filter((p): p is (typeof roots)[number] => !!p)
+      .map(({ image, ...post }) => ({
+        ...post,
+        hasVideo: hasExtension(image, 'mp4'),
+      }));
 
     return { posts, hasMore, cursor };
   }
@@ -684,6 +762,41 @@ export class PostsRepository {
       },
       orderBy: {
         createdAt: 'asc',
+      },
+    });
+  }
+
+  // The posts and comments of the batches, also the ones that were deleted
+  // since, the oldest first
+  getPostsOfBatches(orgId: string, batchIds: string[]) {
+    return this._post.model.post.findMany({
+      where: {
+        organizationId: orgId,
+        batchId: {
+          in: batchIds,
+        },
+      },
+      orderBy: {
+        createdAt: 'asc',
+      },
+      select: {
+        id: true,
+        batchId: true,
+        createdAt: true,
+        integrationId: true,
+        parentPostId: true,
+        state: true,
+        deletedAt: true,
+        integration: {
+          select: {
+            providerIdentifier: true,
+          },
+        },
+        _count: {
+          select: {
+            tags: true,
+          },
+        },
       },
     });
   }
@@ -928,7 +1041,7 @@ export class PostsRepository {
     });
   }
 
-  postsImages(orgId: string, ids: string[]) {
+  postsFiles(orgId: string, ids: string[]) {
     return this._post.model.post.findMany({
       where: {
         organizationId: orgId,
@@ -939,7 +1052,9 @@ export class PostsRepository {
       },
       select: {
         id: true,
+        state: true,
         image: true,
+        settings: true,
       },
     });
   }
@@ -1505,32 +1620,37 @@ export class PostsRepository {
     });
   }
 
-  async getPostByForWebhookId(postId: string, integrationId: string) {
-    const select = {
-      id: true,
-      content: true,
-      publishDate: true,
-      releaseURL: true,
-      state: true,
-      note: true,
-      integration: {
-        select: {
-          id: true,
-          name: true,
-          providerIdentifier: true,
-          picture: true,
-          type: true,
-        },
+  // A post that failed as the webhooks get it, with the error the calendar shows
+  async getFailedPostForWebhook(id: string) {
+    const post = await this._post.model.post.findFirst({
+      where: {
+        id,
+        deletedAt: null,
+        parentPostId: null,
       },
-    };
+      select: {
+        ...webhookPost,
+        organizationId: true,
+        error: true,
+      },
+    });
 
+    return (
+      post && {
+        ...post,
+        error: this.curatedError(post.error, post.integration),
+      }
+    );
+  }
+
+  async getPostByForWebhookId(postId: string, integrationId: string) {
     const posts = await this._post.model.post.findMany({
       where: {
         id: postId,
         deletedAt: null,
         parentPostId: null,
       },
-      select,
+      select: webhookPost,
     });
 
     if (posts.length) {
@@ -1550,7 +1670,7 @@ export class PostsRepository {
         updatedAt: 'desc' as const,
       },
       take: 1,
-      select,
+      select: webhookPost,
     });
   }
 

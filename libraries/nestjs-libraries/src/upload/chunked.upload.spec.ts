@@ -241,6 +241,33 @@ describe('ChunkedUpload', () => {
     expect(await upload.status('org-a', id)).toMatchObject({ received: [] });
   });
 
+  it('reads a part that is a little too long to its end, so the answer arrives', async () => {
+    const { id, partSize } = await upload.create('org-a', {
+      size: file.length,
+    });
+    const last = parts(file, partSize)[2];
+    const chunks = (count: number) =>
+      Readable.from(
+        (function* () {
+          yield last;
+          for (let i = 0; i < count; i++) {
+            yield randomBytes(MB);
+          }
+        })()
+      );
+    const little = chunks(3);
+    const endless = chunks(100);
+
+    expect(
+      await status(upload.writePart('org-a', id, 3, sha256(last), little))
+    ).toBe(400);
+    expect(little.readableEnded).toBe(true);
+    expect(
+      await status(upload.writePart('org-a', id, 3, sha256(last), endless))
+    ).toBe(400);
+    expect(endless.readableEnded).toBe(false);
+  });
+
   it('does not take a part whose connection broke', async () => {
     const { id, partSize } = await upload.create('org-a', {
       size: file.length,
@@ -341,6 +368,34 @@ describe('ChunkedUpload', () => {
       507
     );
     expect(staged()).toHaveLength(1);
+  });
+
+  it('lets an organization have 50 unfinished uploads', async () => {
+    const { id } = await upload.create('org-a', { size: MB });
+    const opened = await Promise.all(
+      Array.from({ length: 50 }, () =>
+        status(upload.create('org-a', { size: MB }))
+      )
+    );
+
+    expect(opened.filter((answer) => answer === 'accepted')).toHaveLength(49);
+    expect(opened.filter((answer) => answer === 429)).toHaveLength(1);
+    expect(await status(upload.create('org-b', { size: MB }))).toBe('accepted');
+
+    await upload.abort('org-a', id);
+    expect(await status(upload.create('org-a', { size: MB }))).toBe('accepted');
+  });
+
+  it('leaves a part of the free space to the other organizations', async () => {
+    const GB = 1024 * MB;
+    const open = (org: string) => status(upload.create(org, { size: 4 * GB }));
+    mockStatfs.mockResolvedValue({ bavail: 25 * 1024, bsize: MB });
+
+    expect(await open('org-a')).toBe('accepted');
+    expect(await open('org-a')).toBe('accepted');
+    expect(await open('org-a')).toBe('accepted');
+    expect(await open('org-a')).toBe(429);
+    expect(await open('org-b')).toBe('accepted');
   });
 
   it('counts an upload that is opened at the same moment too', async () => {
