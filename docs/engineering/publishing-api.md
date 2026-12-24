@@ -157,6 +157,8 @@ The settings of the card "Chat notifications" of the panel. What the messages sa
 
 The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels). The MCP endpoints of a single platform (`/mcp-oauth-dynamic-<platform>`, `/mcp-oauth-claude-<platform>`) do not have them.
 
+An app that signs in instead of using the API key (Claude, Cursor) connects to `<NEXT_PUBLIC_BACKEND_URL>/mcp-oauth-dynamic`, or with `-<platform>` at the end to open only the channels of that platform. It asks `/.well-known/oauth-*` (some also `/.well-known/openid-configuration`) at the root of the same host how to sign in: the proxy has to send these to the backend, without the path of the backend address (`/api`). `var/docker/nginx.conf` of the image does.
+
 ## What a channel can do
 
 `GET /public/v1/integrations` says for every channel which of these requests its platform answers:

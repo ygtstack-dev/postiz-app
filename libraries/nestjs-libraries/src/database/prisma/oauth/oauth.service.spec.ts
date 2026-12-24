@@ -78,6 +78,7 @@ describe('OAuthService, a connection limited to a single platform', () => {
       'mcp-oauth-dynamic-linkedin',
       'mcp-oauth-claude-linkedin/',
       'mcp-oauth-claude-LinkedIn',
+      'api/mcp-oauth-dynamic-linkedin',
     ]) {
       expect(
         service.resourcePlatform(`https://app.test/${path}`)?.identifier
@@ -88,6 +89,7 @@ describe('OAuthService, a connection limited to a single platform', () => {
       'no address',
       'https://app.test/mcp-oauth-dynamic',
       'https://app.test/mcp-oauth-claude',
+      'https://app.test/api/mcp-oauth-dynamic',
     ]) {
       expect(service.resourcePlatform(resource)).toBeUndefined();
     }

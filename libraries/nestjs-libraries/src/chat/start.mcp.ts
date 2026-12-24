@@ -118,6 +118,10 @@ export const startMcp = async (app: INestApplication) => {
   const claudeTools = withoutClaudeHidden(tools);
 
   const backendUrl = process.env.NEXT_PUBLIC_OVERRIDE_BACKEND_URL || process.env.NEXT_PUBLIC_BACKEND_URL;
+  // A backend behind the address of the app has a path (https://host/api), which
+  // new URL('/path', base) drops: the clients would look for it at the app
+  const publicUrl = (path: string) =>
+    new URL(process.env.NEXT_PUBLIC_BACKEND_URL!.replace(/\/+$/, '') + path).toString();
   // this runs before the backend listens: a bucket url that doesn't parse only
   // costs the widget its thumbnails, never the boot
   let storageOrigin: string | undefined;
@@ -293,12 +297,12 @@ export const startMcp = async (app: INestApplication) => {
   // grant, so the root is answered only when that client is configured
   const authorizationServers: Record<string, { issuer: string; registration: boolean; refresh: boolean }> = {
     '/mcp-oauth-chatgpt': {
-      issuer: new URL('/mcp-oauth-chatgpt', process.env.NEXT_PUBLIC_BACKEND_URL!).toString(),
+      issuer: publicUrl('/mcp-oauth-chatgpt'),
       registration: false,
       refresh: false,
     },
     '/mcp-oauth-dynamic': {
-      issuer: new URL('/mcp-oauth-dynamic', process.env.NEXT_PUBLIC_BACKEND_URL!).toString(),
+      issuer: publicUrl('/mcp-oauth-dynamic'),
       registration: true,
       refresh: false,
     },
@@ -340,7 +344,7 @@ export const startMcp = async (app: INestApplication) => {
   const createResourceMiddleware = (mcpPath: string, authorizationServer: string, platform?: string) =>
     createOAuthMiddleware({
       oauth: {
-        resource: new URL(mcpPath, process.env.NEXT_PUBLIC_BACKEND_URL!).toString(),
+        resource: publicUrl(mcpPath),
         authorizationServers: [authorizationServers[authorizationServer].issuer],
         scopesSupported: oauthScopes,
         validateToken: async (token: string) => {
@@ -399,7 +403,7 @@ export const startMcp = async (app: INestApplication) => {
     // registration would disconnect the first one
     const issuerPath = `/mcp-oauth-dynamic-${platform.identifier}`;
     authorizationServers[issuerPath] = {
-      issuer: new URL(issuerPath, process.env.NEXT_PUBLIC_BACKEND_URL!).toString(),
+      issuer: publicUrl(issuerPath),
       registration: true,
       refresh: false,
     };
