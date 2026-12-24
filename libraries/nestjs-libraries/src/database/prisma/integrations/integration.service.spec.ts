@@ -1264,6 +1264,31 @@ describe('IntegrationService comments and languages', () => {
     expect(sendNotification).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [429, 'rate_limited', 'Too Many Requests: retry after 3'],
+    [400, 'notification_refused', 'Bad Request: chat not found'],
+  ])(
+    'answers a refused notification with %s %s',
+    async (status, refused, description) => {
+      const { service } = setup([channel('1')], {
+        sendNotification: jest
+          .fn()
+          .mockRejectedValue(
+            new BadBody(
+              'full',
+              JSON.stringify({ status, error_code: status, description }),
+              '{}',
+              description
+            )
+          ),
+      });
+
+      await expect(
+        service.sendNotification('org-1', '1', 'Merhaba')
+      ).rejects.toMatchObject({ status, response: { code: refused } });
+    }
+  );
+
   it('refuses a notification to a channel that can not take it', async () => {
     const sendNotification = jest.fn();
     const { service } = setup(

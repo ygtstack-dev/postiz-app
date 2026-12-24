@@ -1074,6 +1074,7 @@ describe('TelegramProvider', () => {
 
       expect(err).not.toBeInstanceOf(UnknownOutcome);
       expect(err.message).toBe(description);
+      expect(JSON.stringify(err.details)).toContain(description);
       expect(sent).toHaveLength(1);
       expect(timer).not.toHaveBeenCalled();
     });

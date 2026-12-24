@@ -462,7 +462,9 @@ export class IntegrationService {
       // the platform still limits the rate after the retries of this.fetch
       if (
         err instanceof BadBody &&
-        /rate_limit_exceeded|Rate limit/.test(JSON.stringify(err.details))
+        /rate_limit_exceeded|Rate limit|Too Many Requests/.test(
+          JSON.stringify(err.details)
+        )
       ) {
         throw new HttpException(
           {
