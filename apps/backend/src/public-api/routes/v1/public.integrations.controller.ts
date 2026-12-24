@@ -958,6 +958,24 @@ export class PublicIntegrationsController {
     return this._postMetricsService.history(org.id, postId);
   }
 
+  @Get('/analytics/post/:postId/moments')
+  async postMoments(
+    @GetOrgFromRequest() org: Organization,
+    @Param('postId') postId: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postMetricsService.moments(org.id, postId);
+  }
+
+  @Get('/analytics/:integration/countries')
+  async viewerCountries(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.viewerCountries(org.id, integration);
+  }
+
   @Post('/integration-trigger/:id')
   async triggerIntegrationTool(
     @GetOrgFromRequest() org: Organization,

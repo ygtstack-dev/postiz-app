@@ -64,6 +64,8 @@ Neither fails the post: when YouTube refuses one of them, the video is live and 
 | `GET /public/v1/analytics/post/:postId/history` | The numbers of a post 6, 24, 72, 168 and 672 hours after publishing |
 | `GET /public/v1/analytics/:integration/compare?hours=24` | The posts of a channel at the same age, with the median of every metric |
 | `GET /public/v1/analytics/:integration/best-times?timezone=Europe/Istanbul` | The median views of the first 24 hours by hour and weekday (0 is Sunday). `missing` says how many posts are needed until there is an answer |
+| `GET /public/v1/analytics/post/:postId/moments` | Up to five moments of a YouTube video where more viewers left than usual: `from` and `to` in seconds, the share `lost`, the `usual` loss of the channel there and the captions in `text`. `usual` is `null` until three other videos of the channel have a curve at that age. `text` holds up to 200 characters, `captions` says why it is empty (`none`, `failed`). `missing` says why there are no moments to read: `waiting`, `no_curve` or `not_supported`. A video published without captions costs YouTube quota once a day, the captions are then read from there |
+| `GET /public/v1/analytics/:integration/countries` | The countries of the viewers of a YouTube channel in the last 90 days with their `share` of the views, and the `languages` that follow from them. Kept for half a day. Refusals: 400 `unsupported_provider`, 400 `channel_unavailable`, 400 `countries_refused`, 429 `rate_limited` |
 
 The numbers are kept from the first start of this version on. Older posts have none. A post that is published again starts over, its earlier numbers are not shown.
 

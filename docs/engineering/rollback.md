@@ -20,7 +20,7 @@ The image is replaced as a whole: `ghcr.io/ygtstack-dev/postiz-app:ygt-<commit>`
 3. Deploy that digest.
 4. Ask `GET /api/monitor/health` until it answers 200 (see [publishing-api.md](publishing-api.md#health)).
 
-Scheduled posts stay in Temporal. A workflow type that the older image does not know (`sendWebhookWorkflow`, `upcomingPostsWorkflow`, `postMetricsWorkflow`, `clippingWorkflowV2`) waits and goes on after the next upgrade.
+Scheduled posts stay in Temporal. A workflow type that the older image does not know (`sendWebhookWorkflow`, `upcomingPostsWorkflow`, `postMetricsWorkflow`, `chatNotificationsWorkflow`, `clippingWorkflowV2`) waits and goes on after the next upgrade.
 
 ## Images built before this script
 

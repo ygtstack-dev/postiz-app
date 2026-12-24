@@ -127,10 +127,12 @@ describe('Public API sets, captions and channel videos', () => {
   }[];
   const uploadCaptions = jest.fn();
   const channelVideos = jest.fn();
+  const viewerCountries = jest.fn();
   const metrics = {
     compare: jest.fn(),
     bestTimes: jest.fn(),
     history: jest.fn(),
+    moments: jest.fn(),
   };
   const posts = {
     mapTypeToPost: jest.fn(),
@@ -152,6 +154,7 @@ describe('Public API sets, captions and channel videos', () => {
     ];
     uploadCaptions.mockReset().mockResolvedValue({ result: true });
     channelVideos.mockReset().mockResolvedValue([{ id: '730' }]);
+    viewerCountries.mockReset().mockResolvedValue({ countries: [] });
     Object.values(metrics).forEach((mock) =>
       mock.mockReset().mockReturnValue([])
     );
@@ -204,7 +207,10 @@ describe('Public API sets, captions and channel videos', () => {
           ),
         },
         { provide: PostsService, useValue: { uploadCaptions, ...posts } },
-        { provide: IntegrationService, useValue: { channelVideos } },
+        {
+          provide: IntegrationService,
+          useValue: { channelVideos, viewerCountries },
+        },
         { provide: PostMetricsService, useValue: metrics },
         {
           provide: OrganizationService,
@@ -549,5 +555,24 @@ describe('Public API sets, captions and channel videos', () => {
 
     expect(await status('post/post-1/history')).toBe(200);
     expect(metrics.history).toHaveBeenCalledWith('org-a', 'post-1');
+  });
+
+  it('tells where viewers left and where they are, only with an API key', async () => {
+    const paths = [
+      '/analytics/post/post-1/moments',
+      '/analytics/ch-1/countries',
+    ];
+
+    for (const path of paths) {
+      expect((await call(path)).status).toBe(401);
+    }
+    expect(metrics.moments).not.toHaveBeenCalled();
+    expect(viewerCountries).not.toHaveBeenCalled();
+
+    for (const path of paths) {
+      expect((await call(path, {}, 'key-a')).status).toBe(200);
+    }
+    expect(metrics.moments).toHaveBeenCalledWith('org-a', 'post-1');
+    expect(viewerCountries).toHaveBeenCalledWith('org-a', 'ch-1');
   });
 });
