@@ -27,7 +27,7 @@ jobs:
       matrix:
         include:
           - name: library tests
-            command: pnpm exec jest -c libraries/nestjs-libraries/jest.config.js
+            command: pnpm exec jest --projects libraries/nestjs-libraries libraries/react-shared-libraries
           - name: backend tests
             command: pnpm exec jest -c apps/backend/jest.config.js
           - name: frontend types

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import EventEmitter from 'events';
 import clsx from 'clsx';
 const toaster = new EventEmitter();
@@ -10,6 +10,8 @@ export const Toaster = () => {
   const [toasterType, setToasterType] = useState<'success' | 'warning' | ''>(
     ''
   );
+  const [shown, setShown] = useState(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     toaster.on(
       'show',
@@ -18,13 +20,16 @@ export const Toaster = () => {
         setToasterText(text);
         setToasterType(type || 'success');
         setShowToaster(true);
-        setTimeout(() => {
+        setShown((p) => p + 1);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => {
           setShowToaster(false);
         }, 4200);
       }
     );
     return () => {
       toaster.removeAllListeners();
+      clearTimeout(timer.current);
     };
   }, []);
   if (!showToaster) {
@@ -32,6 +37,8 @@ export const Toaster = () => {
   }
   return (
     <div
+      // a new element for every message, the animation ends invisible
+      key={shown}
       className={clsx(
         'animate-fadeDown rounded-[8px] gap-[18px] flex items-center overflow-hidden bg-customColor8 p-[16px] min-w-[319px] fixed start-[50%] text-white z-[900] top-[32px] -translate-x-[50%] h-[56px]',
         toasterType === 'success' ? 'shadow-greenToast' : 'shadow-yellowToast'
