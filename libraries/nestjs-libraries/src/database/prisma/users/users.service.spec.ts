@@ -22,7 +22,7 @@ describe('UsersService.deleteAccount', () => {
       { deleteIntegrationsForAccount: jest.fn() } as any,
       {} as any,
       new AiSettingsRepository({ model: { aiSettings } } as any, {} as any),
-      new WebhooksRepository({ model: { webhooks } } as any)
+      new WebhooksRepository({ model: { webhooks } } as any, {} as any)
     );
     jest
       .spyOn(service, 'getOrgsToDeleteForAccount')

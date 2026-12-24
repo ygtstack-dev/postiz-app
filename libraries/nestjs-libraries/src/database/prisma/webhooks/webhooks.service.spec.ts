@@ -3,6 +3,7 @@ import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
+import { WebhooksRepository } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.repository';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { UpdateDto } from '@gitroom/nestjs-libraries/dtos/webhooks/webhooks.dto';
 
@@ -48,6 +49,14 @@ describe('WebhooksService', () => {
       setSecret: jest.fn(async (org: string, id: string, secret: string) => {
         hooks.find((p) => p.id === id)!.secret = secret;
       }),
+      countChannels: jest.fn(
+        async (org: string, ids: string[]) =>
+          ['channel-1', 'channel-2'].filter(
+            (id) => org === 'org-1' && ids.includes(id)
+          ).length
+      ),
+      createWebhook: jest.fn(async () => ({ id: 'hook-1' })),
+      deleteWebhook: jest.fn(async (_org: string, id: string) => ({ id })),
     };
     const start = jest.fn().mockResolvedValue(undefined);
     const inAppNotification = jest.fn().mockResolvedValue(undefined);
@@ -88,6 +97,89 @@ describe('WebhooksService', () => {
     expect(list.map((p) => p.hasSecret)).toEqual([true, false]);
     expect(JSON.stringify(list)).not.toContain('encrypted');
     expect(list[0]).not.toHaveProperty('secret');
+  });
+
+  // a webhook that is saved without them is told about every channel
+  it('saves nothing when a channel is not one of the organization', async () => {
+    const { service, repository } = setup([hook()]);
+    const body = (...ids: string[]) => ({
+      id: 'hook-1',
+      name: 'Automation',
+      url: 'https://hooks.example/postiz',
+      integrations: ids.map((id) => ({ id })),
+    });
+
+    for (const ids of [
+      ['channel-1', 'channel-of-org-2'],
+      ['channel-1', 'channel-1'],
+    ]) {
+      for (const save of [
+        service.createWebhook('org-1', body(...ids)),
+        service.updateWebhook('org-1', body(...ids)),
+      ]) {
+        await expect(save).rejects.toMatchObject({
+          status: 404,
+          response: { code: 'channel_not_found' },
+        });
+      }
+    }
+    expect(repository.createWebhook).not.toHaveBeenCalled();
+
+    await service.createWebhook('org-1', body());
+    await service.updateWebhook('org-1', body('channel-1', 'channel-2'));
+    expect(repository.createWebhook).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks for the channels in the organization, also for deleted ones', async () => {
+    const count = jest.fn(async () => 1);
+    const repository = new WebhooksRepository(
+      {} as any,
+      { model: { integration: { count } } } as any
+    );
+
+    await expect(
+      repository.countChannels('org-1', ['channel-1', 'channel-of-org-2'])
+    ).resolves.toBe(1);
+    expect(count.mock.calls).toEqual([
+      [
+        {
+          where: {
+            organizationId: 'org-1',
+            id: { in: ['channel-1', 'channel-of-org-2'] },
+          },
+        },
+      ],
+    ]);
+  });
+
+  // it would change that webhook, and a deleted one would stay deleted
+  it('creates a new webhook also when the body names one', async () => {
+    const { service, repository } = setup([hook()]);
+
+    await service.createWebhook('org-1', {
+      id: 'hook-1',
+      name: 'Automation',
+      url: 'https://hooks.example/postiz',
+      integrations: [],
+    });
+
+    expect(repository.createWebhook).toHaveBeenCalledWith(
+      'org-1',
+      expect.objectContaining({ id: '', name: 'Automation' })
+    );
+  });
+
+  it('deletes only a webhook of the organization', async () => {
+    const { service, repository } = setup([hook()]);
+
+    await expect(
+      service.deleteWebhook('org-2', 'hook-1')
+    ).rejects.toMatchObject({ status: 404 });
+    expect(repository.deleteWebhook).not.toHaveBeenCalled();
+
+    await expect(service.deleteWebhook('org-1', 'hook-1')).resolves.toEqual({
+      id: 'hook-1',
+    });
   });
 
   it('starts a delivery only for the webhooks of the event and the channel', async () => {

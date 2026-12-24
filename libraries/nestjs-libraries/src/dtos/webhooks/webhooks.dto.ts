@@ -6,6 +6,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
+  ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { IsSafeWebhookUrl } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
@@ -51,6 +52,8 @@ export class WebhooksDto {
 
   @Type(() => WebhooksIntegrationDto)
   @IsDefined()
+  @IsArray()
+  @ValidateNested({ each: true })
   integrations: WebhooksIntegrationDto[];
 
   // left out, the webhook is told about published posts
@@ -97,6 +100,8 @@ export class UpdateDto {
 
   @Type(() => WebhooksIntegrationDto)
   @IsDefined()
+  @IsArray()
+  @ValidateNested({ each: true })
   integrations: WebhooksIntegrationDto[];
 
   // left out, the webhook keeps its events

@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHmac } from 'crypto';
 import { TemporalService } from 'nestjs-temporal-core';
 import { WorkflowExecutionAlreadyStartedError } from '@temporalio/client';
@@ -36,8 +36,27 @@ export class WebhooksService {
     );
   }
 
-  createWebhook(orgId: string, body: WebhooksDto) {
-    return this._webhooksRepository.createWebhook(orgId, body);
+  // Before anything is saved: without its channels a webhook is told about all
+  private async checkChannels(
+    orgId: string,
+    { integrations }: Pick<WebhooksDto, 'integrations'>
+  ) {
+    const found = await this._webhooksRepository.countChannels(
+      orgId,
+      integrations.map((p) => p.id)
+    );
+    if (found !== integrations.length) {
+      throw new HttpException(
+        { code: 'channel_not_found', message: 'Channel not found' },
+        404
+      );
+    }
+  }
+
+  async createWebhook(orgId: string, body: WebhooksDto) {
+    await this.checkChannels(orgId, body);
+    // with an id it would change that webhook, also a deleted one
+    return this._webhooksRepository.createWebhook(orgId, { ...body, id: '' });
   }
 
   // the plan limit is checked when a webhook is created, so an update only
@@ -48,10 +67,15 @@ export class WebhooksService {
       throw new NotFoundException('Webhook not found');
     }
 
+    await this.checkChannels(orgId, body);
     return this._webhooksRepository.createWebhook(orgId, body);
   }
 
-  deleteWebhook(orgId: string, id: string) {
+  async deleteWebhook(orgId: string, id: string) {
+    if (!(await this._webhooksRepository.getWebhook(orgId, id))) {
+      throw new NotFoundException('Webhook not found');
+    }
+
     return this._webhooksRepository.deleteWebhook(orgId, id);
   }
 

@@ -5,7 +5,22 @@ import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
 export class WebhooksRepository {
-  constructor(private _webhooks: PrismaRepository<'webhooks'>) {}
+  constructor(
+    private _webhooks: PrismaRepository<'webhooks'>,
+    private _integration: PrismaRepository<'integration'>
+  ) {}
+
+  // also the deleted ones, a saved webhook can still name them
+  countChannels(orgId: string, ids: string[]) {
+    return this._integration.model.integration.count({
+      where: {
+        organizationId: orgId,
+        id: {
+          in: ids,
+        },
+      },
+    });
+  }
 
   getTotal(orgId: string) {
     return this._webhooks.model.webhooks.count({
