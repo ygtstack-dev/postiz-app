@@ -56,6 +56,8 @@ import { ConnectLinkDto } from '@gitroom/nestjs-libraries/dtos/integrations/conn
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { GetNotificationsDto } from '@gitroom/nestjs-libraries/dtos/notifications/get.notifications.dto';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
+import { ChatNotificationsDto } from '@gitroom/nestjs-libraries/dtos/settings/chat.notifications.dto';
 import * as Sentry from '@sentry/nestjs';
 import {
   socialIntegrationList,
@@ -98,7 +100,8 @@ export class PublicIntegrationsController {
     private _clippingService: ClippingService,
     private _subscriptionService: SubscriptionService,
     private _setsService: SetsService,
-    private _postMetricsService: PostMetricsService
+    private _postMetricsService: PostMetricsService,
+    private _chatNotificationsService: ChatNotificationsService
   ) {}
 
   @Post('/upload')
@@ -694,6 +697,29 @@ export class PublicIntegrationsController {
       org.id,
       query.page ?? 0
     );
+  }
+
+  @Get('/notifications/settings')
+  getChatNotifications(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._chatNotificationsService.get(org.id);
+  }
+
+  @Put('/notifications/settings')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  saveChatNotifications(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: ChatNotificationsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._chatNotificationsService.save(org.id, body);
+  }
+
+  @Post('/notifications/test')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  testChatNotifications(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._chatNotificationsService.test(org.id);
   }
 
   @Post('/generate-video')

@@ -12,6 +12,7 @@ import { OAuthService } from '@gitroom/nestjs-libraries/database/prisma/oauth/oa
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
@@ -43,6 +44,10 @@ jest.mock(
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service',
   () => ({ NotificationService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service',
+  () => ({ ChatNotificationsService: class {} })
 );
 jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
   IntegrationManager: class {},
@@ -223,6 +228,7 @@ describe('Public API sets, captions and channel videos', () => {
           OAuthService,
           MediaService,
           NotificationService,
+          ChatNotificationsService,
           IntegrationManager,
           RefreshIntegrationService,
           UsersService,

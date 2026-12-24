@@ -17,7 +17,7 @@ export class PublicAuthMiddleware implements NestMiddleware {
 
   private setOrg(req: Request, org: Organization, role: Role = 'SUPERADMIN') {
     // @ts-ignore
-    req.org = { ...org, users: [{ users: { role } }] };
+    req.org = { ...org, users: [{ role }] };
   }
 
   async use(req: Request, res: Response, next: NextFunction) {

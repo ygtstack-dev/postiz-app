@@ -117,7 +117,7 @@ The date is in UTC. Of the formatting `<strong>`, `<u>`, `<p>` and `<br>` arrive
 
 ## Notifications
 
-Short messages in Turkish about what went out, what did not and what takes off. They are off by default: choose the channel and the messages in Settings, on the tab "Global Settings", in the card "Chat notifications". One channel for an organization; "Send a test message" shows whether it works. Only an admin can change them.
+Short messages in Turkish about what went out, what did not and what takes off. They are off by default: choose the channel and the messages in Settings, on the tab "Global Settings", in the card "Chat notifications". One channel for an organization; "Send a test message" shows whether it works. Only an admin can change them, also with the public API.
 
 | Message | When |
 | --- | --- |
@@ -128,6 +128,29 @@ Short messages in Turkish about what went out, what did not and what takes off. 
 | Problems | A post that failed, within about five minutes, or up to a day later when the server was away. The same post is told again when it fails again. A planned post that will probably fail, checked once an hour |
 
 They need `RUN_CRON=true` and `TELEGRAM_TOKEN`.
+
+The same settings with the public API, the API key goes into `Authorization`. Save them, then send a test message:
+
+```bash
+curl -X PUT https://postiz.example.com/api/public/v1/notifications/settings \
+  -H "Authorization: $POSTIZ_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "channel": "<id of the channel>",
+    "report": true,
+    "time": "22:30",
+    "takeoff": true,
+    "factor": 2,
+    "slowStart": true,
+    "emptyDays": true,
+    "problems": true
+  }'
+
+curl -X POST https://postiz.example.com/api/public/v1/notifications/test \
+  -H "Authorization: $POSTIZ_API_KEY"
+```
+
+`time` is in Istanbul, `factor` is 1.5 to 10. `"channel": null` switches them off. The refusals and who can change the settings are in [the publishing API](publishing-api.md#notifications-in-a-chat).
 
 What "Problems" says of a failed post:
 

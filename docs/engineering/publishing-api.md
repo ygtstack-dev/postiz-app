@@ -77,6 +77,24 @@ Keeping the numbers, and the check behind `post.at_risk`, needs `RUN_CRON=true` 
 
 Enable the **YouTube Reporting API** in the Google Cloud project of the YouTube client; the channels need no reconnect. YouTube starts the reports at the first request and has the first file within two days. Without the API everything else works and the thumbnail numbers stay empty.
 
+## Notifications in a chat
+
+The settings of the card "Chat notifications" of the panel. What the messages say and when they go out is in [Telegram](telegram.md#notifications).
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/notifications/settings` | The settings, the `channels` that can be chosen and the names of the `platforms`. `channel` is `null` while they are off. `scheduler` is `false` when the server does not run the jobs behind the messages |
+| `PUT /public/v1/notifications/settings` | Saves all the settings at once and answers like `GET`. `channel` is the `id` of one of the `channels`, `null` switches the notifications off and forgets the settings, and so does a request without `channel`. Refusals: 404 `channel_not_found`, also for a channel of another organization. A value that is not valid is a 400 without a code |
+| `POST /public/v1/notifications/test` | Sends a test message to the saved channel and answers 201 `{ "sent": true }`. Refusals: 404 `channel_not_found` when no channel is saved, 400 `channel_unavailable` (reconnect the channel), 400 `notification_refused` with the text of the platform, 429 `rate_limited`, 503 `notification_failed`, 503 `notification_unknown`: the message may be there, look before sending another one |
+
+`GET /public/v1/notifications` is something else: the list behind the bell of the panel.
+
+**Who can change them.** In the panel only an admin of the organization saves the settings and sends the test, every member can see them. The API keeps to that:
+
+- The API key can do all three. Only the owner and the admins of the organization see it, and they may change the settings in the panel too (when the owner is a super admin of the installation, the admins do not see it). A key somebody copied works until a new one is made, also after that person is no longer an admin.
+- The token of an OAuth app (`pos_…`) has the role its member has at that moment. When that is not an admin, `PUT` and `POST` answer 402 with "Only an admin of this organization can do this.", `GET` works.
+- Without a key every request is a 401.
+
 ## Questions to the assistant
 
 The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels).
