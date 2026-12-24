@@ -941,6 +941,7 @@
   "billing_discount_modal_still_active": "Votre abonnement est toujours actif. Choisissez l'une des options ci-dessous pour continuer.",
   "billing_subscription_not_cancelled": "Votre abonnement n'a pas été annulé.",
   "billing_cancel_failed": "Nous n'avons pas pu annuler votre abonnement. Veuillez réessayer ou contacter le support.",
+  "billing_discount_failed": "Nous n’avons pas pu appliquer la remise. Veuillez contacter l’assistance.",
   "no_analytics_to_show_for_this_channel": "Aucune analyse à afficher pour ce canal. Si vous vous attendiez à voir des données, essayez de reconnecter le canal.",
   "no_ai_credits_ask_admin": "Vous n'avez plus de crédits IA. Veuillez contacter un administrateur de votre organisation.",
   "connect_link_title": "Postiz souhaite se connecter à votre compte {{platform}}",
@@ -1187,5 +1188,6 @@
   "link_preview_cards": "Cartes d’aperçu des liens",
   "auto_link_preview": "Cartes d’aperçu automatiques des liens",
   "auto_link_preview_description": "Dans les publications Facebook et LinkedIn sans média, une carte d’aperçu s’affiche pour le premier lien du texte. Pour chaque canal, ce lien apparaît dans le paramètre « URL de l’aperçu du lien », où vous pouvez le modifier ou l’effacer pour ne pas afficher de carte. Cette fonctionnalité s’applique aux publications créées dans l’éditeur, via l’API publique ou via MCP.",
-  "auto_link_preview_note": "Ce champ est renseigné automatiquement avec le premier lien de la publication. Modifiez-le pour afficher une autre carte ou effacez-le pour ne pas afficher de carte."
+  "auto_link_preview_note": "Ce champ est renseigné automatiquement avec le premier lien de la publication. Modifiez-le pour afficher une autre carte ou effacez-le pour ne pas afficher de carte.",
+  "sign_in_failed_try_again": "Nous n'avons pas pu vous connecter. La connexion a peut-être expiré ou s'est poursuivie dans un autre navigateur. Veuillez réessayer."
 }

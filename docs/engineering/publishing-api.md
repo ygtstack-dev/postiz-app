@@ -81,7 +81,7 @@ Enable the **YouTube Reporting API** in the Google Cloud project of the YouTube 
 
 ## Comments
 
-What the page "Comments" of the panel shows and does, for YouTube, Facebook and Instagram. Every member can use that page, so the API key and the token of every OAuth app can do all of it. Drafts and subjects are written by [Claude](#texts-by-claude).
+What the page "Comments" of the panel shows and does, for YouTube, Facebook and Instagram. Every member can use that page, so the API key and the token of every OAuth app can do all of it (a token that is limited to a single platform opens only the MCP endpoint of that platform, every request of this API answers it with 401). Drafts and subjects are written by [Claude](#texts-by-claude).
 
 | Request | Answer |
 | --- | --- |
@@ -155,7 +155,7 @@ The settings of the card "Chat notifications" of the panel. What the messages sa
 
 ## Questions to the assistant
 
-The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels).
+The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels). The MCP endpoints of a single platform (`/mcp-oauth-dynamic-<platform>`, `/mcp-oauth-claude-<platform>`) do not have them.
 
 ## What a channel can do
 

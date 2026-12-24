@@ -195,7 +195,7 @@ export class YoutubeSettingsDto {
   @IsString()
   @JSONSchema({
     description:
-      'Id of one of the channel playlists (from the "playlists" tool) to add the video to once it is uploaded. A failure to add it does not fail the post',
+      'Id of one of the playlists of the channel to add the video to once it is uploaded. A failure to add it does not fail the post',
   })
   playlistId?: string;
 

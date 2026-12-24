@@ -29,9 +29,13 @@ describe('LoadToolsService', () => {
 
   const setup = (languageModel = jest.fn()) => {
     const tools: Record<string, any> = {
-      shared: tool('sharedTool'),
+      shared: tool('sharedTool', { perPlatform: true }),
       widget: tool('widgetTool', { mcpOnly: true }),
-      private: tool('privateTool', { assistantOnly: true }),
+      private: tool('privateTool', {
+        assistantOnly: true,
+        perPlatform: true,
+        platformTools: () => ({ privateLookup: {} }),
+      }),
     };
     return new LoadToolsService(
       { get: (name: string) => tools[name] } as any,
@@ -65,6 +69,21 @@ describe('LoadToolsService', () => {
     ).toEqual(['sharedTool']);
     // a self-hosted instance is not asked for a tool it would never show
     expect(service.coreToolNames()).toEqual(['sharedTool']);
+  });
+
+  it('keeps them from the MCP clients of a single platform too', async () => {
+    const service = setup();
+    const platform = {
+      identifier: 'youtube',
+      name: 'YouTube',
+      providers: ['youtube'],
+    };
+
+    expect(Object.keys(await service.loadTools(false, platform))).toEqual([
+      'sharedTool',
+    ]);
+    // a tool that can't be limited to the platform is left out
+    expect(await service.loadTools(true, platform)).toEqual({});
   });
 
   it('gives them to the assistant of an organization with its own key', async () => {

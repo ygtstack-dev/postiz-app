@@ -752,7 +752,16 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     return { status: 'pending', pendingData: next };
   }
 
-  @Tool({ description: 'List of playlists', dataSchema: [] })
+  @Tool({
+    description: 'List of playlists',
+    dataSchema: [],
+    mcp: {
+      title: 'List Playlists',
+      name: 'playlistsList',
+      description:
+        'List the YouTube playlists of the channel an uploaded video can be added to',
+    },
+  })
   async playlists(accessToken: string) {
     const playlists: { id: string; name: string }[] = [];
     let pageToken = '';

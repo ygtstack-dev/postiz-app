@@ -232,6 +232,15 @@ export class PostsService {
     return this._postRepository.getPostTimeline(postId, orgId);
   }
 
+  // Whether the post is on a channel of one of these providers
+  async isPostOfProviders(orgId: string, postId: string, providers: string[]) {
+    const post = await this._postRepository.getPostTimeline(postId, orgId);
+    return (
+      !!post?.integration &&
+      providers.includes(post.integration.providerIdentifier)
+    );
+  }
+
   async updateReleaseId(orgId: string, postId: string, releaseId: string) {
     const post = await this._postRepository.getPostById(postId, orgId);
 
@@ -915,18 +924,34 @@ export class PostsService {
   async getPosts(
     orgId: string,
     query: GetPostsDto,
-    includeAttachments = false
+    includeAttachments = false,
+    providers?: string[]
   ) {
     return (
-      await this._postRepository.getPosts(orgId, query, includeAttachments)
+      await this._postRepository.getPosts(
+        orgId,
+        query,
+        includeAttachments,
+        providers
+      )
     ).map(
       // only the calendar asks for it
       ({ hasVideo, ...post }) => post
     );
   }
 
-  async getPostsPage(orgId: string, query: GetPostsDto, pageSize: number) {
-    const rows = await this.getPosts(orgId, query, !!query.includeAttachments);
+  async getPostsPage(
+    orgId: string,
+    query: GetPostsDto,
+    pageSize: number,
+    providers?: string[]
+  ) {
+    const rows = await this.getPosts(
+      orgId,
+      query,
+      !!query.includeAttachments,
+      providers
+    );
     const all = !query.includeAttachments
       ? rows
       : rows.map(({ image, ...post }: any) => {

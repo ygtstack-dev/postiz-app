@@ -1362,3 +1362,46 @@ describe('IntegrationService comments and languages', () => {
     });
   });
 });
+
+describe('IntegrationService.processInternalPlug', () => {
+  const run = async (published: string, plugName: string) => {
+    const repostPostUsers = jest.fn();
+    const service = new IntegrationService(
+      {
+        getIntegrationById: jest.fn(async (_org: string, id: string) => ({
+          id,
+          providerIdentifier: id === 'published' ? published : 'linkedin',
+        })),
+      } as any,
+      {} as any,
+      {
+        getInternalPlugs: (provider: string) => ({
+          internalPlugs: provider.startsWith('linkedin')
+            ? [{ identifier: 'repost', methodName: 'repostPostUsers' }]
+            : [],
+        }),
+        getSocialIntegration: () => ({ repostPostUsers }),
+      } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    );
+    await service.processInternalPlug({
+      post: 'post-1',
+      originalIntegration: 'published',
+      integration: 'other',
+      plugName,
+      orgId: 'org-1',
+      delay: 0,
+      information: {},
+    });
+    return repostPostUsers.mock.calls.length;
+  };
+
+  it('runs only a plug of the platform the post is on', async () => {
+    expect(await run('linkedin-page', 'repost')).toBe(1);
+    expect(await run('youtube', 'repost')).toBe(0);
+    expect(await run('linkedin-page', 'unknown')).toBe(0);
+  });
+});

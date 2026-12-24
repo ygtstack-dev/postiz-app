@@ -2276,12 +2276,13 @@ describe('PostsService.getPostsPage', () => {
   const image = JSON.stringify([
     { id: 'm-1', path: 'https://app/uploads/a.mp4', thumbnail: null },
   ]);
-  const row = (id: string, day: number) => ({
+  const row = (id: string, day: number, providerIdentifier: string) => ({
     id,
     image,
     publishDate: new Date(Date.UTC(2026, 11, day)),
     intervalInDays: null as number | null,
     state: 'QUEUE',
+    integration: { providerIdentifier },
   });
   const service = () =>
     new PostsService(
@@ -2292,9 +2293,16 @@ describe('PostsService.getPostsPage', () => {
               findMany: jest.fn(async ({ where, select }: any) =>
                 where.intervalInDays
                   ? []
-                  : [row('b', 3), row('a', 2)].map((post) =>
-                      select.image ? post : { ...post, image: undefined }
-                    )
+                  : [row('b', 3, 'x'), row('a', 2, 'youtube')]
+                      .filter(
+                        ({ integration }) =>
+                          where.integration.providerIdentifier?.in.includes(
+                            integration.providerIdentifier
+                          ) ?? true
+                      )
+                      .map((post) =>
+                        select.image ? post : { ...post, image: undefined }
+                      )
               ),
             },
           },
@@ -2340,6 +2348,17 @@ describe('PostsService.getPostsPage', () => {
     expect(posts[0]).not.toHaveProperty('hasVideo');
   });
 
+  it('gives only the posts of the asked providers', async () => {
+    const { posts, total } = await service().getPostsPage(
+      'o',
+      query as any,
+      100,
+      ['youtube']
+    );
+    expect([total, posts.map((post: any) => post.id)]).toEqual([1, ['a']]);
+    expect(posts[0]).not.toHaveProperty('hasVideo');
+  });
+
   it('gives a page by date', async () => {
     expect(
       await service().getPostsPage('o', { ...query, page: 0 } as any, 1)
@@ -2350,6 +2369,43 @@ describe('PostsService.getPostsPage', () => {
       limit: 1,
       hasMore: true,
     });
+  });
+});
+
+describe('PostsService.isPostOfProviders', () => {
+  it('knows a post only on a channel of the providers', async () => {
+    const getPostTimeline = jest.fn(async (id: string, org: string) =>
+      org === 'org-1' && id !== 'missing'
+        ? {
+            integration:
+              id === 'no-channel' ? null : { providerIdentifier: 'youtube' },
+          }
+        : null
+    );
+    const service = new PostsService(
+      { getPostTimeline } as any,
+      ...(Array(11).fill({}) as [
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any,
+        any
+      ])
+    );
+    const known = (org: string, id: string, providers: string[]) =>
+      service.isPostOfProviders(org, id, providers);
+
+    expect(await known('org-1', 'post-1', ['youtube'])).toBe(true);
+    expect(await known('org-1', 'post-1', ['x'])).toBe(false);
+    expect(await known('org-1', 'no-channel', ['youtube'])).toBe(false);
+    expect(await known('org-1', 'missing', ['youtube'])).toBe(false);
+    expect(await known('org-2', 'post-1', ['youtube'])).toBe(false);
   });
 });
 

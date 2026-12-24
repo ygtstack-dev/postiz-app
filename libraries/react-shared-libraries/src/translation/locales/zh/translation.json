@@ -941,6 +941,7 @@
   "billing_discount_modal_still_active": "您的订阅仍在生效。请选择以下其中一个选项以继续。",
   "billing_subscription_not_cancelled": "您的订阅未被取消。",
   "billing_cancel_failed": "我们无法取消您的订阅。请重试或联系支持人员。",
+  "billing_discount_failed": "无法应用折扣。请联系客服。",
   "no_analytics_to_show_for_this_channel": "此频道暂无可显示的数据分析。如果您本应看到数据，请尝试重新连接该频道。",
   "no_ai_credits_ask_admin": "您的AI积分已用完。请联系您所在组织的管理员。",
   "connect_link_title": "Postiz 想要连接到您的 {{platform}}",
@@ -1187,5 +1188,6 @@
   "link_preview_cards": "链接预览卡片",
   "auto_link_preview": "自动生成链接预览卡片",
   "auto_link_preview_description": "未附加媒体的 Facebook 和 LinkedIn 帖子会根据正文中的第一个链接生成预览卡片。每个渠道都会在「链接预览网址」设置中显示该链接。你可以更换链接，也可以清空该设置以不显示卡片。此功能适用于通过编辑器、公共 API 和 MCP 创建的帖子。",
-  "auto_link_preview_note": "默认填入帖子中的第一个链接。更换链接可显示另一张预览卡片，清空后则不显示卡片。"
+  "auto_link_preview_note": "默认填入帖子中的第一个链接。更换链接可显示另一张预览卡片，清空后则不显示卡片。",
+  "sign_in_failed_try_again": "无法登录。登录可能已过期，或已在其他浏览器中继续。请重试。"
 }

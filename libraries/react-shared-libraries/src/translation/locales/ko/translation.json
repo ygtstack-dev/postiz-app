@@ -941,6 +941,7 @@
   "billing_discount_modal_still_active": "구독이 아직 활성화되어 있습니다. 계속하려면 아래 옵션 중 하나를 선택하세요.",
   "billing_subscription_not_cancelled": "구독이 취소되지 않았습니다.",
   "billing_cancel_failed": "구독을 취소할 수 없습니다. 다시 시도하거나 고객 지원팀에 문의하세요.",
+  "billing_discount_failed": "할인을 적용하지 못했습니다. 고객 지원팀에 문의해 주세요.",
   "no_analytics_to_show_for_this_channel": "이 채널에 표시할 분석 데이터가 없습니다. 데이터를 볼 것으로 예상했다면 채널을 다시 연결해 보세요.",
   "no_ai_credits_ask_admin": "AI 크레딧이 남아있지 않습니다. 소속 조직의 관리자에게 문의하세요.",
   "connect_link_title": "Postiz가 회원님의 {{platform}}에 연결하려고 합니다",
@@ -1187,5 +1188,6 @@
   "link_preview_cards": "링크 미리보기 카드",
   "auto_link_preview": "링크 미리보기 카드 자동 생성",
   "auto_link_preview_description": "미디어가 없는 Facebook 및 LinkedIn 게시물에는 본문의 첫 번째 링크에 대한 미리보기 카드가 자동으로 추가됩니다. 각 채널의 ‘링크 미리보기 URL’ 설정에서 해당 링크를 확인하고 변경할 수 있습니다. 카드를 표시하지 않으려면 URL을 지우세요. 이 기능은 편집기, 공개 API 또는 MCP에서 만든 게시물에 적용됩니다.",
-  "auto_link_preview_note": "게시물 본문의 첫 번째 링크가 자동으로 입력됩니다. 다른 링크의 카드를 표시하려면 URL을 변경하고, 카드를 표시하지 않으려면 URL을 지우세요."
+  "auto_link_preview_note": "게시물 본문의 첫 번째 링크가 자동으로 입력됩니다. 다른 링크의 카드를 표시하려면 URL을 변경하고, 카드를 표시하지 않으려면 URL을 지우세요.",
+  "sign_in_failed_try_again": "로그인하지 못했습니다. 로그인이 만료되었거나 다른 브라우저에서 계속되었을 수 있습니다. 다시 시도해 주세요."
 }

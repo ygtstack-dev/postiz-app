@@ -1687,6 +1687,10 @@ export class InstagramProvider
         description: 'Either "music" or "original_sound", defaults to "music"',
       },
     ],
+    mcp: {
+      title: 'Search Audio',
+      optional: ['q', 'type'],
+    },
   })
   async audioSearch(
     token: string,
@@ -2270,6 +2274,12 @@ export class InstagramProvider
     dataSchema: [
       { key: 'query', type: 'string', description: 'Exact Instagram username' },
     ],
+    mcp: {
+      title: 'Find an Account to Mention',
+      name: 'findAccountToMention',
+      description:
+        'Find an Instagram Business or Creator account to tag by its exact username. In the post content a mention is written as <span data-mention-id="{id}" data-mention-label="{label}">@{label}</span>, published as @username in the caption of a post, carousel or Reel, or in a comment. Mentions are not supported in Stories. Returns an empty list for personal accounts, for usernames that do not exist, and on channels connected by someone whose access to the Facebook Page comes through Business Manager. A plain @username written in the text is published as typed, without this check',
+    },
   })
   override async mention(token: string, data: { query: string }, id: string) {
     const [accessToken] = token.split('___');

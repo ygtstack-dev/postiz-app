@@ -4,14 +4,16 @@ import { z } from 'zod';
 import { Injectable } from '@nestjs/common';
 import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.service';
 import { checkAuth } from '@gitroom/nestjs-libraries/chat/auth.context';
+import type { SocialPlatform } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 
 @Injectable()
 export class PostDateTool implements AgentToolInterface {
   constructor(private _postsService: PostsService) {}
   name = 'postDateTool';
+  perPlatform = true;
   optionalOnSelfHosted = true;
 
-  run() {
+  run(platform?: SocialPlatform) {
     return createTool({
       id: 'postDateTool',
       mcp: {
@@ -23,7 +25,14 @@ export class PostDateTool implements AgentToolInterface {
           openWorldHint: false,
         },
       },
-      description: `
+      description: platform
+        ? `Moves an existing ${platform.name} post (scheduled or draft) that was not published yet to a new publish date, by the "id" of the post.
+Only the date changes - the content, the settings, the attachments and the state stay exactly as they are: a scheduled post is published at the new date, a draft stays a draft.
+It moves the post on one channel, with its comments. A post created for several channels has a separate id on each channel.
+A repeating post is listed once per repetition with the same id - moving it moves the start of the series, and all the repetitions follow the new date.
+The new date must be in the future.
+If validation fails, the result contains output.errors describing what is wrong.`
+        : `
 Move an existing post (scheduled or draft) that was NOT published yet to a new publish date.
 Only the date changes - the content, the settings, the attachments and the state stay exactly as they are: a scheduled post is published at the new date, a draft stays a draft.
 Find the post first (list your posts) and pass its "id" here.
@@ -43,7 +52,9 @@ If validation fails, the result contains output.errors describing what to fix; t
           .string()
           .optional()
           .describe(
-            'IANA timezone name the date is in, like America/New_York. Leave it out for UTC. When you pass it, pass the date without an offset (no Z or +hh:mm)'
+            platform
+              ? 'IANA timezone name the date is in, like America/New_York. UTC when it is left out. With a timezone the date has no offset (no Z or +hh:mm)'
+              : 'IANA timezone name the date is in, like America/New_York. Leave it out for UTC. When you pass it, pass the date without an offset (no Z or +hh:mm)'
           ),
       }),
       outputSchema: z.object({
@@ -59,6 +70,17 @@ If validation fails, the result contains output.errors describing what to fix; t
         const organizationId = JSON.parse(
           (context?.requestContext as any)?.get('organization') as string
         ).id;
+
+        if (
+          platform &&
+          !(await this._postsService.isPostOfProviders(
+            organizationId,
+            inputData.id,
+            platform.providers
+          ))
+        ) {
+          return { output: { errors: 'Post not found' } };
+        }
 
         try {
           const output = await this._postsService.updatePostDate(

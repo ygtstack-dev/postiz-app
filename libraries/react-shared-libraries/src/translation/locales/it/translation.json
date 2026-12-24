@@ -941,6 +941,7 @@
   "billing_discount_modal_still_active": "Il tuo abbonamento è ancora attivo. Scegli una delle opzioni qui sotto per continuare.",
   "billing_subscription_not_cancelled": "Il tuo abbonamento non è stato cancellato.",
   "billing_cancel_failed": "Non siamo riusciti a cancellare il tuo abbonamento. Riprova o contatta l'assistenza.",
+  "billing_discount_failed": "Non siamo riusciti ad applicare lo sconto. Contatta l’assistenza.",
   "no_analytics_to_show_for_this_channel": "Nessun dato analitico da mostrare per questo canale. Se ti aspettavi di vedere dei dati, prova a riconnettere il canale.",
   "no_ai_credits_ask_admin": "Non hai più crediti AI. Per favore, contatta un amministratore della tua organizzazione.",
   "connect_link_title": "Postiz vuole connettersi al tuo {{platform}}",
@@ -1187,5 +1188,6 @@
   "link_preview_cards": "Schede di anteprima dei link",
   "auto_link_preview": "Schede di anteprima automatiche per i link",
   "auto_link_preview_description": "Nei post di Facebook e LinkedIn senza contenuti multimediali viene generata una scheda di anteprima per il primo link presente nel testo. Per ogni canale, il link è visibile nell'impostazione «URL di anteprima del link», dove puoi modificarlo o cancellarlo per non mostrare alcuna scheda. Si applica ai post creati nell'editor, tramite l'API pubblica o tramite MCP.",
-  "auto_link_preview_note": "Il campo viene compilato automaticamente con il primo link del post. Modifica il link per mostrare un'altra scheda di anteprima o cancellalo per non mostrarne alcuna."
+  "auto_link_preview_note": "Il campo viene compilato automaticamente con il primo link del post. Modifica il link per mostrare un'altra scheda di anteprima o cancellalo per non mostrarne alcuna.",
+  "sign_in_failed_try_again": "Non è stato possibile effettuare l'accesso. L'accesso potrebbe essere scaduto o essere proseguito in un altro browser. Riprova."
 }

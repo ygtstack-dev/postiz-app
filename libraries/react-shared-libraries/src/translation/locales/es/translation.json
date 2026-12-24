@@ -941,6 +941,7 @@
   "billing_discount_modal_still_active": "Tu suscripción sigue activa. Elige una de las opciones a continuación para continuar.",
   "billing_subscription_not_cancelled": "Tu suscripción no fue cancelada",
   "billing_cancel_failed": "No pudimos cancelar tu suscripción. Por favor, inténtalo de nuevo o contacta al soporte.",
+  "billing_discount_failed": "No pudimos aplicar el descuento. Ponte en contacto con el equipo de soporte.",
   "no_analytics_to_show_for_this_channel": "No hay análisis para mostrar en este canal. Si esperabas ver datos, intenta reconectar el canal.",
   "no_ai_credits_ask_admin": "No te quedan créditos de IA. Por favor, pide ayuda al administrador de tu organización.",
   "connect_link_title": "Postiz quiere conectarse a tu {{platform}}",
@@ -1187,5 +1188,6 @@
   "link_preview_cards": "Tarjetas de vista previa de enlaces",
   "auto_link_preview": "Tarjetas automáticas de vista previa de enlaces",
   "auto_link_preview_description": "Las publicaciones de Facebook y LinkedIn sin contenido multimedia muestran una tarjeta de vista previa del primer enlace del texto. Cada canal muestra ese enlace en el ajuste «URL de vista previa del enlace», donde puedes cambiarlo o borrarlo para que no se muestre ninguna tarjeta. Se aplica a las publicaciones creadas en el editor, mediante la API pública o mediante MCP.",
-  "auto_link_preview_note": "Este campo se rellena automáticamente con el primer enlace de la publicación. Cámbialo para mostrar otra tarjeta o bórralo para que no se muestre ninguna."
+  "auto_link_preview_note": "Este campo se rellena automáticamente con el primer enlace de la publicación. Cámbialo para mostrar otra tarjeta o bórralo para que no se muestre ninguna.",
+  "sign_in_failed_try_again": "No pudimos iniciar tu sesión. Es posible que el inicio de sesión haya caducado o continuado en otro navegador. Inténtalo de nuevo."
 }

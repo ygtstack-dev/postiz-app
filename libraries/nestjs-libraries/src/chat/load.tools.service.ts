@@ -9,6 +9,7 @@ import { toolList } from '@gitroom/nestjs-libraries/chat/tools/tool.list';
 import { AgentToolInterface } from '@gitroom/nestjs-libraries/chat/agent.tool.interface';
 import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { getAuth } from '@gitroom/nestjs-libraries/chat/async.storage';
+import type { SocialPlatform } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
@@ -30,20 +31,27 @@ export class LoadToolsService {
     private _aiSettingsService: AiSettingsService
   ) {}
 
-  async loadTools(mcpOnly = false, assistantOnly = false) {
+  // With a platform: only the tools that can be limited to it, limited to it
+  async loadTools(
+    mcpOnly = false,
+    platform?: SocialPlatform,
+    assistantOnly = false
+  ) {
+    const tools = toolList
+      .map(
+        (p) => this._moduleRef.get(p, { strict: false }) as AgentToolInterface
+      )
+      .filter((p) => !!p.mcpOnly === mcpOnly)
+      .filter((p) => !!p.assistantOnly === assistantOnly);
+
     return (
       await Promise.all<{ name: string; tool: any }>(
-        toolList
-          .map(
-            (p) =>
-              this._moduleRef.get(p, { strict: false }) as AgentToolInterface
-          )
-          .filter((p) => !!p.mcpOnly === mcpOnly)
-          .filter((p) => !!p.assistantOnly === assistantOnly)
-          .filter((p) => !p.available || p.available())
+        tools
+          .filter((p) => !platform || p.perPlatform)
+          .filter((p) => !p.available || p.available(platform))
           .map(async (p) => ({
             name: p.name as string,
-            tool: await p.run(),
+            tool: await p.run(platform),
           }))
       )
     ).reduce(
@@ -51,7 +59,12 @@ export class LoadToolsService {
         ...all,
         [current.name]: current.tool,
       }),
-      {} as Record<string, any>
+      (platform
+        ? Object.assign(
+            {},
+            ...tools.map((p) => p.platformTools?.(platform) || {})
+          )
+        : {}) as Record<string, any>
     );
   }
 
@@ -74,7 +87,7 @@ export class LoadToolsService {
 
   async agent() {
     const tools = await this.loadTools();
-    const assistantTools = await this.loadTools(false, true);
+    const assistantTools = await this.loadTools(false, undefined, true);
     return new Agent({
       id: 'postiz',
       name: 'postiz',
