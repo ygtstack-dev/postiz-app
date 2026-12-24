@@ -16,6 +16,9 @@ import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/pri
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
+import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
+import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
@@ -56,6 +59,17 @@ jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
 jest.mock(
   '@gitroom/nestjs-libraries/integrations/refresh.integration.service',
   () => ({ RefreshIntegrationService: class {} })
+);
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service',
+  () => ({ WebhooksService: class {} })
+);
+jest.mock('@gitroom/nestjs-libraries/chat/ai.texts.service', () => ({
+  AiTextsService: class {},
+}));
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service',
+  () => ({ AiSettingsService: class {} })
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/users/users.service',
@@ -232,9 +246,12 @@ describe('Public API sets, captions and channel videos', () => {
           IntegrationManager,
           RefreshIntegrationService,
           UsersService,
+          AiTextsService,
+          AiSettingsService,
           AdminStatsService,
           ClippingService,
           SubscriptionService,
+          WebhooksService,
         ].map((provide) => ({ provide, useValue: {} })),
       ],
     })

@@ -954,6 +954,27 @@ describe('IntegrationService comments and languages', () => {
     );
   });
 
+  it('reads only the channel that is asked for', async () => {
+    const channelComments = jest.fn().mockResolvedValue([comment('a', 1)]);
+    const { service } = setup(
+      [channel('1'), channel('2'), channel('3', { disabled: true })],
+      { channelComments }
+    );
+
+    const { comments, channels } = await service.comments('org-1', '2');
+
+    expect(channels.map(({ id }) => id)).toEqual(['2']);
+    expect(comments.map((p) => p.channel)).toEqual(['2']);
+    expect(channelComments).toHaveBeenCalledTimes(1);
+
+    for (const id of ['3', 'of-somebody-else']) {
+      expect(await code(service.comments('org-1', id))).toMatchObject({
+        code: 'channel_not_found',
+      });
+    }
+    expect(channelComments).toHaveBeenCalledTimes(1);
+  });
+
   it('shows the other channels when one can not be read', async () => {
     const error = jest.spyOn(console, 'error').mockImplementation();
     const channelComments = jest.fn(async (id: string) => {

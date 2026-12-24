@@ -24,6 +24,8 @@ import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integ
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
 import { UnknownOutcome } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
+import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
 import { AdminStatsService } from '@gitroom/nestjs-libraries/database/prisma/admin-stats/admin-stats.service';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
@@ -65,6 +67,13 @@ jest.mock('@gitroom/nestjs-libraries/integrations/integration.manager', () => ({
 jest.mock(
   '@gitroom/nestjs-libraries/integrations/refresh.integration.service',
   () => ({ RefreshIntegrationService: class {} })
+);
+jest.mock('@gitroom/nestjs-libraries/chat/ai.texts.service', () => ({
+  AiTextsService: class {},
+}));
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service',
+  () => ({ AiSettingsService: class {} })
 );
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/users/users.service',
@@ -240,6 +249,8 @@ describe('Public API notifications in a chat', () => {
           IntegrationManager,
           RefreshIntegrationService,
           UsersService,
+          AiTextsService,
+          AiSettingsService,
           AdminStatsService,
           ClippingService,
           SubscriptionService,

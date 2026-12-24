@@ -74,6 +74,13 @@ jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service',
   () => ({ NotificationService: class {} })
 );
+jest.mock('@gitroom/nestjs-libraries/chat/ai.texts.service', () => ({
+  AiTextsService: class {},
+}));
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service',
+  () => ({ AiSettingsService: class {} })
+);
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service',
   () => ({ ChatNotificationsService: class {} })

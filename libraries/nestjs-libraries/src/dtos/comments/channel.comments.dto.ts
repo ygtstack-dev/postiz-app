@@ -4,6 +4,7 @@ import {
   IsArray,
   IsBoolean,
   IsDefined,
+  IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
@@ -12,6 +13,14 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+
+export class GetCommentsDto {
+  // of all channels without it
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  integration?: string;
+}
 
 export class ReplyToCommentDto {
   // the ids of the platforms, a part of the address the reply is sent to

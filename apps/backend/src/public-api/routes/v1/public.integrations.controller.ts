@@ -35,6 +35,12 @@ import { ChangePostStatusDto } from '@gitroom/nestjs-libraries/dtos/posts/change
 import { UpdatePostSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.settings.dto';
 import { UpdatePostAttachmentsDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.attachments.dto';
 import { UploadCaptionsDto } from '@gitroom/nestjs-libraries/dtos/posts/upload.captions.dto';
+import { CaptionTextsDto } from '@gitroom/nestjs-libraries/dtos/posts/caption.texts.dto';
+import {
+  AddVideoLanguageDto,
+  TranslateVideoDto,
+  VideoCaptionsDto,
+} from '@gitroom/nestjs-libraries/dtos/posts/video.languages.dto';
 import { SetsDto } from '@gitroom/nestjs-libraries/dtos/sets/sets.dto';
 import { SetsService } from '@gitroom/nestjs-libraries/database/prisma/sets/sets.service';
 import { UpdatePostDateDto } from '@gitroom/nestjs-libraries/dtos/posts/update.post.date.dto';
@@ -51,6 +57,10 @@ import {
   CompleteChunkedUploadDto,
 } from '@gitroom/nestjs-libraries/dtos/media/chunked.upload.dto';
 import { GetMediaDto } from '@gitroom/nestjs-libraries/dtos/media/get.media.dto';
+import {
+  MediaCleanupDto,
+  MediaCleanupPreviewDto,
+} from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
 import { ClippingDto } from '@gitroom/nestjs-libraries/dtos/clipping/clipping.dto';
 import { ConnectLinkDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.link.dto';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
@@ -58,6 +68,14 @@ import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/n
 import { GetNotificationsDto } from '@gitroom/nestjs-libraries/dtos/notifications/get.notifications.dto';
 import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
 import { ChatNotificationsDto } from '@gitroom/nestjs-libraries/dtos/settings/chat.notifications.dto';
+import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
+import {
+  OnlyURL,
+  UpdateDto,
+  WebhooksDto,
+} from '@gitroom/nestjs-libraries/dtos/webhooks/webhooks.dto';
+import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
+import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 import * as Sentry from '@sentry/nestjs';
 import {
   socialIntegrationList,
@@ -79,6 +97,12 @@ import {
   BestTimesDto,
   ComparePostsDto,
 } from '@gitroom/nestjs-libraries/dtos/analytics/post.metrics.dto';
+import {
+  DraftRepliesDto,
+  GetCommentsDto,
+  HideCommentDto,
+  ReplyToCommentDto,
+} from '@gitroom/nestjs-libraries/dtos/comments/channel.comments.dto';
 import { PostMetricsService } from '@gitroom/nestjs-libraries/database/prisma/post-metrics/post-metrics.service';
 import { ResetCreditsDto } from '@gitroom/nestjs-libraries/dtos/billing/reset.credits.dto';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
@@ -101,7 +125,10 @@ export class PublicIntegrationsController {
     private _subscriptionService: SubscriptionService,
     private _setsService: SetsService,
     private _postMetricsService: PostMetricsService,
-    private _chatNotificationsService: ChatNotificationsService
+    private _chatNotificationsService: ChatNotificationsService,
+    private _aiSettingsService: AiSettingsService,
+    private _aiTextsService: AiTextsService,
+    private _webhooksService: WebhooksService
   ) {}
 
   @Post('/upload')
@@ -385,6 +412,55 @@ export class PublicIntegrationsController {
     return this._postsService.uploadCaptions(org.id, id, body);
   }
 
+  @Get('/posts/:id/captions')
+  async getVideoCaptions(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Query() query: VideoCaptionsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.videoCaptions(org.id, id, query.language);
+  }
+
+  @Get('/posts/:id/languages')
+  async getVideoLanguages(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.videoLanguages(org.id, id);
+  }
+
+  @Post('/posts/:id/languages')
+  async addVideoLanguage(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string,
+    @Body() body: AddVideoLanguageDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postsService.addVideoLanguage(org.id, id, body);
+  }
+
+  @Post('/posts/translate')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  async translateVideo(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: TranslateVideoDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiTextsService.translate(org.id, body);
+  }
+
+  @Post('/posts/caption-texts')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  async suggestTexts(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: CaptionTextsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiTextsService.suggestTexts(org.id, body);
+  }
+
   @Get('/is-connected')
   async getActiveIntegrations(@GetOrgFromRequest() org: Organization) {
     Sentry.metrics.count('public_api-request', 1);
@@ -422,6 +498,31 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._mediaService.getMediaUploadStatus(org.id, id);
+  }
+
+  @Get('/media/cleanup')
+  getCleanup(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._mediaService.getCleanup(org.id);
+  }
+
+  @Get('/media/cleanup/preview')
+  previewCleanup(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: MediaCleanupPreviewDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._mediaService.previewCleanup(org.id, query.days);
+  }
+
+  @Put('/media/cleanup')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  saveCleanup(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: MediaCleanupDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._mediaService.saveCleanup(org.id, body);
   }
 
   // `user` is only known for OAuth app tokens; an API key belongs to the
@@ -479,22 +580,33 @@ export class PublicIntegrationsController {
     Sentry.metrics.count('public_api-request', 1);
     return (await this._integrationService.getIntegrationsList(org.id))
       .filter((integration) => !group || integration.customer?.id === group)
-      .map((integration) => ({
-        id: integration.id,
-        name: integration.customName || integration.name,
-        identifier: integration.providerIdentifier,
-        picture: integration.picture,
-        disabled: integration.disabled,
-        profile: integration.profile,
-        reconnectSuggested:
-          this._integrationService.reconnectSuggested(integration),
-        customer: integration.customer
-          ? {
-              id: integration.customer.id,
-              name: integration.customer.name,
-            }
-          : undefined,
-      }));
+      .map((integration) => {
+        const findIntegration = this._integrationManager.getSocialIntegration(
+          integration.providerIdentifier
+        );
+        return {
+          id: integration.id,
+          name: integration.customName || integration.name,
+          identifier: integration.providerIdentifier,
+          picture: integration.picture,
+          disabled: integration.disabled,
+          profile: integration.profile,
+          reconnectSuggested:
+            this._integrationService.reconnectSuggested(integration),
+          customer: integration.customer
+            ? {
+                id: integration.customer.id,
+                name: integration.customer.name,
+              }
+            : undefined,
+          uploadCaptions: !!findIntegration?.uploadCaptions,
+          videoLanguages: !!findIntegration?.addVideoLanguage,
+          channelVideos: !!findIntegration?.channelVideos,
+          viewerCountries: !!findIntegration?.viewerCountries,
+          viewerSources: !!findIntegration?.viewerSources,
+          comments: !!findIntegration?.channelComments,
+        };
+      });
   }
 
   @Get('/social/:integration')
@@ -722,6 +834,72 @@ export class PublicIntegrationsController {
     return this._chatNotificationsService.test(org.id);
   }
 
+  @Get('/webhooks')
+  async getWebhooks(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._webhooksService.getWebhooks(org.id);
+  }
+
+  @Post('/webhooks')
+  @CheckPolicies([AuthorizationActions.Create, Sections.WEBHOOKS])
+  async createAWebhook(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: WebhooksDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._webhooksService.createWebhook(org.id, body);
+  }
+
+  @Put('/webhooks')
+  async updateWebhook(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: UpdateDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._webhooksService.updateWebhook(org.id, body);
+  }
+
+  @Delete('/webhooks/:id')
+  async deleteWebhook(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._webhooksService.deleteWebhook(org.id, id);
+  }
+
+  @Post('/webhooks/:id/secret')
+  async createSecret(
+    @GetOrgFromRequest() org: Organization,
+    @Param('id') id: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._webhooksService.createSecret(org.id, id);
+  }
+
+  @Post('/webhooks/send')
+  async sendWebhook(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: any,
+    @Query() query: OnlyURL
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    try {
+      await this._webhooksService.sendTest(org.id, query, body);
+      return { send: true };
+    } catch (err) {
+      return { send: false };
+    }
+  }
+
+  // Only to look at: with the key of the API a tool could raise the limit that
+  // is there to stop it
+  @Get('/settings/ai')
+  getAiSettings(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiSettingsService.get(org.id);
+  }
+
   @Post('/generate-video')
   generateVideo(
     @GetOrgFromRequest() org: Organization,
@@ -911,6 +1089,15 @@ export class PublicIntegrationsController {
     return post;
   }
 
+  @Get('/analytics/scorecard')
+  async scorecard(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: ComparePostsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._postMetricsService.scorecard(org.id, query.hours || 168);
+  }
+
   @Get('/analytics/:integration')
   async getAnalytics(
     @GetOrgFromRequest() org: Organization,
@@ -1000,6 +1187,79 @@ export class PublicIntegrationsController {
   ) {
     Sentry.metrics.count('public_api-request', 1);
     return this._integrationService.viewerCountries(org.id, integration);
+  }
+
+  @Get('/analytics/:integration/sources')
+  async viewerSources(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.viewerSources(org.id, integration);
+  }
+
+  @Get('/comments')
+  getComments(
+    @GetOrgFromRequest() org: Organization,
+    @Query() query: GetCommentsDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.comments(org.id, query.integration);
+  }
+
+  // only writes the texts, they are sent with the route below
+  @Post('/comments/drafts')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  draftReplies(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: DraftRepliesDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiTextsService.draftReplies(org.id, body);
+  }
+
+  @Get('/comments/subjects')
+  getSubjects(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiTextsService.lastSubjects(org.id);
+  }
+
+  @Post('/comments/subjects')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  collectSubjects(@GetOrgFromRequest() org: Organization) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._aiTextsService.collectSubjects(org.id);
+  }
+
+  @Post('/comments/:integration/reply')
+  replyToComment(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Body() body: ReplyToCommentDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.replyToComment(
+      org.id,
+      integration,
+      body.commentId,
+      body.message,
+      body.seen
+    );
+  }
+
+  @Post('/comments/:integration/hide')
+  hideComment(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Body() body: HideCommentDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    return this._integrationService.hideComment(
+      org.id,
+      integration,
+      body.commentId,
+      body.hidden
+    );
   }
 
   @Post('/integration-trigger/:id')

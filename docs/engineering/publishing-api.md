@@ -64,8 +64,10 @@ Neither fails the post: when YouTube refuses one of them, the video is live and 
 | `GET /public/v1/analytics/post/:postId/history` | The numbers of a post 6, 24, 72, 168 and 672 hours after publishing |
 | `GET /public/v1/analytics/:integration/compare?hours=24` | The posts of a channel at the same age, with the median of every metric |
 | `GET /public/v1/analytics/:integration/best-times?timezone=Europe/Istanbul` | The median views of the first 24 hours by hour and weekday (0 is Sunday). `missing` says how many posts are needed until there is an answer |
+| `GET /public/v1/analytics/scorecard?hours=168` | The 30 newest episodes at the same age (6, 24, 72, 168 or 672 hours): the posts made together for several channels are one row, with the `totals`, the numbers of every channel and a `score`. The score compares the views with the median of the same channels, 1 is a usual episode; it is `null` until a channel has three posts at that age |
 | `GET /public/v1/analytics/post/:postId/moments` | Up to five moments of a YouTube video where more viewers left than usual: `from` and `to` in seconds, the share `lost`, the `usual` loss of the channel there and the captions in `text`. `usual` is `null` until three other videos of the channel have a curve at that age. `text` holds up to 200 characters, `captions` says why it is empty (`none`, `failed`). `missing` says why there are no moments to read: `waiting`, `no_curve` or `not_supported`. A video published without captions costs YouTube quota once a day, the captions are then read from there |
 | `GET /public/v1/analytics/:integration/countries` | The countries of the viewers of a YouTube channel in the last 90 days with their `share` of the views, and the `languages` that follow from them. Kept for half a day. Refusals: 400 `unsupported_provider`, 400 `channel_unavailable`, 400 `countries_refused`, 429 `rate_limited` |
+| `GET /public/v1/analytics/:integration/sources` | What led the viewers to the videos of a YouTube channel in the last 90 days: the `sources` with their `share` of the views, and the words they searched for in `searches`. YouTube names no words while only a few viewers come from the search; `searches` is `null` when they could not be read now. Kept for half a day. Refusals: 400 `unsupported_provider`, 400 `channel_unavailable`, 400 `sources_refused`, 429 `rate_limited` |
 
 The numbers are kept from the first start of this version on. Older posts have none. A post that is published again starts over, its earlier numbers are not shown.
 
@@ -76,6 +78,62 @@ Keeping the numbers, and the check behind `post.at_risk`, needs `RUN_CRON=true` 
 ### Turning on the thumbnail numbers
 
 Enable the **YouTube Reporting API** in the Google Cloud project of the YouTube client; the channels need no reconnect. YouTube starts the reports at the first request and has the first file within two days. Without the API everything else works and the thumbnail numbers stay empty.
+
+## Comments
+
+What the page "Comments" of the panel shows and does, for YouTube, Facebook and Instagram. Every member can use that page, so the API key and the token of every OAuth app can do all of it. Drafts and subjects are written by [Claude](#texts-by-claude).
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/comments` | The newest `comments` of all channels with their `replies`, and the `channels` they come from. A channel that cannot be read has an `error` with a `code` (`channel_unavailable`, `comments_refused`, `rate_limited`, `comments_failed`), the others are listed all the same. `answered` says that the channel had the last word, `canHide` of a channel that its comments can be hidden, `replyMaxLength` how many characters a reply may have. The list of a channel is kept for five minutes |
+| `GET /public/v1/comments?integration=:integration` | The same for one channel, the others are not asked. 404 `channel_not_found` for a channel that is not in the list of all: it belongs to another organization, is disabled, or its platform gives no comments |
+| `POST /public/v1/comments/:integration/reply` | Publishes `{ "commentId", "message" }` as a reply of the channel and answers 201 with the reply. Refusals: 400 `reply_refused` with the text of the platform, 409 `already_answered`, 503 `reply_unknown`: the reply may be there, look before sending another one |
+| `POST /public/v1/comments/:integration/hide` | `{ "commentId", "hidden": true }` hides the comment or reply of a viewer, `false` shows it again. Answers 201 `{ "hidden" }`. Refusals: 400 `hide_refused` with the text of the platform, 503 `hide_unknown`: read the list again, it shows whether the comment is hidden |
+| `POST /public/v1/comments/drafts` | Drafts for up to ten comments: `{ "comments": [{ "id", "own", "text", "post", "replies": [{ "own", "text" }] }], "tone" }`. `post` is the title of the post, `replies` has at most ten, `tone` can be left out. Answers 201 `{ "drafts": [{ "id", "text" }] }`; `text` is empty for a comment that needs no reply. Nothing is sent |
+| `POST /public/v1/comments/subjects` | Sorts the newest comments (300 at most) into what viewers wish for, ask, complain about and suggest: `subjects` with their `kind`, `text`, `count` and up to three `quotes`. Refusals: 400 `comments_too_few` (under five), 400 `comments_failed` (too few, and a channel could not be read), 400 `comments_collecting` (one is on its way, read it with `GET`) |
+| `GET /public/v1/comments/subjects` | The last collection, for a week. `{}` when there is none |
+
+Reply and hide also refuse with 404 `channel_not_found`, 400 `unsupported_provider`, 400 `channel_unavailable` (reconnect the channel) and 429 `rate_limited`. A body that is not valid is a 400 without a code.
+
+`already_answered` protects a comment from a second reply for a day after one was sent from the panel or with this API. A reply written on the platform itself only shows in `answered`, look at that first. The refusal comes with the `replyId` of the first one (without it while that one is still being sent). To reply again on purpose, send that id in `seen`: `{ "commentId", "message", "seen": ["<replyId>"] }`. The same goes for the `replyId` of `reply_unknown`.
+
+YouTube leaves a hidden comment out of its list: once the kept list is over, it can only be shown again with its id or in YouTube Studio.
+
+## Languages and captions of a video
+
+For a published post with a video on YouTube, `:id` is the one of the post.
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/posts/:id/languages` | The `title` and `description` as they are on the platform now, their `language`, the other `languages` the video has texts in, and the limits `maxTitle` and `maxDescriptionBytes` |
+| `GET /public/v1/posts/:id/captions?language=tr` | `{ "captions" }` as the text of an SRT file: those the post was published with, else those of the video. Empty when there are none in that language |
+| `POST /public/v1/posts/translate` | Translates `{ "from", "language", "title", "maxTitle", "description", "lines" }` and answers 201 `{ "title", "description", "lines" }`. `lines` are the texts of at most 25 captions, send a longer file in parts. Nothing is saved. Written by [Claude](#texts-by-claude) |
+| `POST /public/v1/posts/:id/languages` | Adds `{ "from", "language", "title", "description", "captions" }` to the video. A title and description it has in that language are replaced, captions are not. `from` is the language of the texts the video has, `captions` (SRT) can be left out. Answers 201 `{ "captions" }`: `uploaded`, `null` without a file, or `exists` when the video already has captions in that language. Those stay and the file was not sent: delete them in YouTube Studio first. 400 `captions_refused`: the texts are saved, only the file is missing, send it with `POST /public/v1/posts/:id/captions` |
+| `POST /public/v1/posts/caption-texts` | Titles to pick from, a description and chapters for a video, from its captions: `{ "integration", "captions", "title", "description" }`, the last two empty when there are none yet. Answers 201 `{ "titles", "description", "chapters" }`. The post does not have to exist, nothing is saved. Refusals: 404 `channel_not_found`, 400 `unsupported_provider`, 400 `captions_empty`. Written by [Claude](#texts-by-claude) |
+
+The requests with `:id` refuse with 404 `post_not_found`, 404 `channel_not_found` (the channel of the post was removed), 400 `captions_not_published`, 400 `captions_not_video`, 400 `languages_not_supported`, 400 `languages_refused` with the text of the platform, 400 `channel_unavailable` and 429 `rate_limited`.
+
+Every `POST` under `/public/v1/posts` is limited, unlike in the panel: `API_LIMIT` requests an hour for each of them (30 in the `docker-compose.yaml` of this repository, 90 when it is not set). Above it the answer is a 429 without a `code`, and `Retry-After` says how many seconds are left. A translation needs one request for every 25 captions, so 600 captions in one language take 24 of them.
+
+## Texts by Claude
+
+Four requests are answered by Claude: `comments/drafts`, `comments/subjects`, `posts/translate` and `posts/caption-texts`. They cost money on the organization's own Claude key, within its monthly limit, and take up to a minute. `comments/subjects` reads the comments first and can take a minute and a half. When the proxy in front of the server gives up before that, do not ask again: read the result with `GET`.
+
+`GET /public/v1/settings/ai` says whether there is a key (`hasKey`), the `model`, the `monthlyLimit` and what was `spent` this month in US dollars, and the `models` with their prices. It never has the key.
+
+Refusals: 400 `ai_not_configured` (no key), 400 `ai_budget_reached` (the request does not fit in the limit), 400 `ai_no_credit`, 400 `ai_key_refused`, 400 `ai_model_unavailable`, 400 `ai_refused`, 400 `ai_failed`, 503 `ai_rate_limited`, 503 `ai_unavailable`. 402 when the plan of the organization has no AI.
+
+**The key, the model and the limit are only changed in the panel**, by an admin. The limit is there to stop a tool that asks too often; with a request for it the same tool could raise it.
+
+## Cleaning up the media
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/media/cleanup` | Whether the files the posts no longer need are deleted (`enabled`), after how many `days`, whether uploads no post ever used go too (`unattached`), and what the last run and all runs freed |
+| `GET /public/v1/media/cleanup/preview?days=7` | What would be deleted with that many days, the saved number without `days`: `count` and `bytes`, also by the reason in `groups`. Uploads no post ever used are always in `groups.unattached`, but in the total only while the saved `unattached` is `true` |
+| `PUT /public/v1/media/cleanup` | Saves `{ "enabled", "days", "unattached" }` and answers like `GET`. `days` is 1 to 365, `unattached` stays as it is when it is left out |
+
+The files are gone for good, so look at the preview first, and at `groups.unattached` before `unattached` is switched on. As in the panel only an admin can change it: the API key can, the token of an OAuth app when its member is an admin, else 402 "Only an admin of this organization can do this.".
 
 ## Notifications in a chat
 
@@ -99,9 +157,33 @@ The settings of the card "Chat notifications" of the panel. What the messages sa
 
 The MCP server has four read-only tools for these numbers: `postsCompareTool`, `postHistoryTool`, `bestTimesTool` and `postsScorecardTool` (every episode over all its channels).
 
+## What a channel can do
+
+`GET /public/v1/integrations` says for every channel which of these requests its platform answers:
+
+| Field | Request |
+| --- | --- |
+| `channelVideos` | `GET /public/v1/analytics/:integration/videos` |
+| `viewerCountries` | `GET /public/v1/analytics/:integration/countries` |
+| `viewerSources` | `GET /public/v1/analytics/:integration/sources` |
+| `comments` | `GET /public/v1/comments` and the requests to reply and hide |
+| `uploadCaptions` | `POST /public/v1/posts/:id/captions` |
+| `videoLanguages` | the languages and captions of a video |
+
 ## Webhooks
 
 A webhook chooses its events; one that existed before gets `post.published` only.
+
+| Request | Answer |
+| --- | --- |
+| `GET /public/v1/webhooks` | The webhooks with their `url`, `events` and `integrations`, here as `[{ "integration": { "id", "name", "picture" } }]`. `hasSecret` says whether there is a secret, the secret itself is never in the answer |
+| `POST /public/v1/webhooks` | Creates one from `{ "name", "url", "integrations": [{ "id" }], "events" }` and answers 201 `{ "id" }`. An empty `integrations` means all channels, without `events` it gets `post.published`. An `id` is ignored. 402 when the plan has no more webhooks |
+| `PUT /public/v1/webhooks` | The same body with the `id` of the webhook. All fields are replaced, only `events` can be left out to stay as they are |
+| `DELETE /public/v1/webhooks/:id` | Deletes it |
+| `POST /public/v1/webhooks/:id/secret` | Creates a new secret and answers 201 `{ "secret" }`, the only time it can be read. The secret before stops working at once |
+| `POST /public/v1/webhooks/send?url=…&id=…` | Sends the body as a test to `url` and answers `{ "send": true }`, or `false` when it did not arrive. With the `id` of the webhook that has this address it is signed, with any other `id` it is sent without a signature |
+
+`url` must be a public HTTPS address. To change, to delete or to give a secret to a webhook that is not one of the organization is 404. A channel that is not one of the organization, or is named twice, is 404 `channel_not_found`, and nothing is saved.
 
 | Event | When | Each post has in addition |
 | --- | --- | --- |
@@ -117,7 +199,7 @@ Give the final address: only a `post.published` without a secret follows a redir
 
 "Send test" sends example posts as `post.published`. The test of a saved address is signed with its secret, and its `X-Postiz-Delivery` starts with `test_`.
 
-With a secret (Settings, Webhooks, Edit) every request has `X-Postiz-Signature: t=<seconds>,v1=<signature>`:
+With a secret (Settings, Webhooks, Edit, or the request above) every request has `X-Postiz-Signature: t=<seconds>,v1=<signature>`:
 
 ```js
 const { createHmac, timingSafeEqual } = require('crypto');

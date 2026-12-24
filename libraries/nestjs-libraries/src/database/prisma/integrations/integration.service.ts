@@ -635,16 +635,24 @@ export class IntegrationService {
     };
   }
 
-  // The newest comments under the posts of all channels. They stay on the
-  // platforms, only a short copy is kept; a channel that cannot be read is
-  // named with the reason and does not hold up the others.
-  async comments(orgId: string) {
+  // The newest comments under the posts of all channels, or of one. They stay
+  // on the platforms, only a short copy is kept; a channel that cannot be read
+  // is named with the reason and does not hold up the others.
+  async comments(orgId: string, id?: string) {
     const integrations = (await this.getIntegrationsList(orgId)).filter(
       (p) =>
+        (!id || p.id === id) &&
         !p.disabled &&
         this._integrationManager.getSocialIntegration(p.providerIdentifier)
           ?.channelComments
     );
+    // an empty list would look like a channel without comments
+    if (id && !integrations.length) {
+      throw new HttpException(
+        { code: 'channel_not_found', message: 'Channel not found' },
+        404
+      );
+    }
     const lists = await Promise.all(
       integrations.map((p) =>
         this.inTime(this.channelComments(orgId, p.id)).then(
@@ -687,7 +695,8 @@ export class IntegrationService {
             channel: integrations[index].id,
             // the channel had the last word
             answered: (
-              last(comment.replies.filter((p) => !p.hidden)) || comment
+              last(comment.replies.filter((p: ChannelReply) => !p.hidden)) ||
+              comment
             ).own,
           }))
         ),
