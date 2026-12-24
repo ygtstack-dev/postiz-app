@@ -35,6 +35,7 @@ interface Reply {
   author: string;
   createdAt: string;
   own: boolean;
+  hidden?: boolean;
 }
 
 interface Comment extends Reply {
@@ -52,6 +53,7 @@ interface Channel {
   picture?: string;
   identifier: string;
   replyMaxLength?: number;
+  canHide: boolean;
   error?: { code: string; message?: string };
 }
 
@@ -141,6 +143,7 @@ const useCommentsError = () => {
             'Somebody answered this comment in the meantime. Look at the reply before you send another one.'
           );
         case 'comments_refused':
+        case 'hide_refused':
         case 'reply_refused':
           return (
             t('channel_refused', 'The platform refused:') +
@@ -158,8 +161,50 @@ const useCommentsError = () => {
   );
 };
 
-const CommentText: FC<{ comment: Reply }> = ({ comment }) => {
+const CommentText: FC<{
+  comment: Reply;
+  channel: Channel;
+  onHidden: (id: string, hidden: boolean) => void;
+}> = ({ comment, channel, onHidden }) => {
   const t = useT();
+  const fetch = useFetch();
+  const toaster = useToaster();
+  const errorText = useCommentsError();
+  const [changing, setChanging] = useState(false);
+
+  const hide = useCallback(async () => {
+    const hidden = !comment.hidden;
+    setChanging(true);
+    try {
+      const response = await fetch(`/comments/${channel.id}/hide`, {
+        method: 'POST',
+        body: JSON.stringify({ commentId: comment.id, hidden }),
+      });
+      if (!response.ok) {
+        toaster.show(
+          errorText(await response.json().catch(() => ({}))),
+          'warning'
+        );
+        return;
+      }
+      toaster.show(
+        hidden
+          ? t(
+              'comments_hidden_now',
+              'The comment is hidden. You can show it again under “{{all}}”, or later on the platform itself.',
+              { all: t('all', 'All') }
+            )
+          : t('comments_shown_now', 'The comment can be seen again'),
+        'success'
+      );
+      onHidden(comment.id, hidden);
+    } catch {
+      toaster.show(errorText(), 'warning');
+    } finally {
+      setChanging(false);
+    }
+  }, [channel.id, comment, fetch, toaster, errorText, onHidden, t]);
+
   return (
     <div className="flex flex-col gap-[2px] min-w-0">
       <div className="flex flex-wrap gap-x-[8px] text-[12px] text-textItemBlur">
@@ -172,10 +217,26 @@ const CommentText: FC<{ comment: Reply }> = ({ comment }) => {
           dateStyle: 'medium',
           timeStyle: 'short',
         })}
+        {comment.hidden && <span>{t('comments_hidden', 'Hidden')}</span>}
+        {channel.canHide && !comment.own && (
+          <button
+            type="button"
+            onClick={hide}
+            disabled={changing}
+            className="underline hover:text-newTextColor disabled:opacity-60"
+          >
+            {comment.hidden
+              ? t('comments_show_again', 'Show again')
+              : t('comments_hide', 'Hide')}
+          </button>
+        )}
       </div>
       <div
         dir="auto"
-        className="text-[14px] whitespace-pre-wrap [overflow-wrap:anywhere]"
+        className={clsx(
+          'text-[14px] whitespace-pre-wrap [overflow-wrap:anywhere]',
+          comment.hidden && 'opacity-60'
+        )}
       >
         {comment.text || t('comments_no_text', '(no text)')}
       </div>
@@ -192,6 +253,7 @@ const CommentRow: FC<{
   setText: (text: string) => void;
   draft: () => void;
   onSent: (reply: Reply) => void;
+  onHidden: (id: string, hidden: boolean) => void;
   reload: () => void;
 }> = (props) => {
   const {
@@ -203,6 +265,7 @@ const CommentRow: FC<{
     setText,
     draft,
     onSent,
+    onHidden,
     reload,
   } = props;
   const t = useT();
@@ -319,15 +382,20 @@ const CommentRow: FC<{
             comment.post.title
           )}
         </div>
-        <CommentText comment={comment} />
+        <CommentText comment={comment} channel={channel} onHidden={onHidden} />
         {!!comment.replies.length && (
           <div className="flex flex-col gap-[8px] ps-[12px] border-s-[2px] border-newTableBorder">
             {comment.replies.map((reply) => (
-              <CommentText key={reply.id} comment={reply} />
+              <CommentText
+                key={reply.id}
+                comment={reply}
+                channel={channel}
+                onHidden={onHidden}
+              />
             ))}
           </div>
         )}
-        {comment.canReply ? (
+        {comment.hidden ? null : comment.canReply ? (
           <div className="flex items-end gap-[8px] mobile:flex-col mobile:items-stretch">
             <textarea
               dir="auto"
@@ -410,7 +478,9 @@ export const Comments: FC = () => {
       (data?.comments || []).filter((p) => !channel || p.channel === channel),
     [data, channel]
   );
-  const unanswered = ofChannel.filter((p) => !p.answered && p.canReply);
+  const unanswered = ofChannel.filter(
+    (p) => !p.answered && p.canReply && !p.hidden
+  );
   const list = show === 'all' ? ofChannel : unanswered;
   const shown = list.slice(0, count);
   const failed = channels.filter((p) => p.error);
@@ -422,6 +492,7 @@ export const Comments: FC = () => {
       (p) =>
         p.canReply &&
         !p.answered &&
+        !p.hidden &&
         !texts[key(p)]?.trim() &&
         !skipped.includes(key(p))
     )
@@ -440,10 +511,13 @@ export const Comments: FC = () => {
               own: comment.own,
               text: comment.text.slice(0, 10000),
               post: comment.post.title.slice(0, 500),
-              replies: comment.replies.slice(-10).map((reply) => ({
-                own: reply.own,
-                text: reply.text.slice(0, 10000),
-              })),
+              replies: comment.replies
+                .filter((reply) => !reply.hidden)
+                .slice(-10)
+                .map((reply) => ({
+                  own: reply.own,
+                  text: reply.text.slice(0, 10000),
+                })),
             })),
             ...(tone.trim() ? { tone: tone.trim() } : {}),
           }),
@@ -493,6 +567,34 @@ export const Comments: FC = () => {
                 ? { ...p, answered: true, replies: [...p.replies, reply] }
                 : p
             ),
+          },
+        { revalidate: false }
+      );
+    },
+    [mutate]
+  );
+
+  const hid = useCallback(
+    (comment: Comment) => (id: string, hidden: boolean) => {
+      mutate(
+        (all) =>
+          all && {
+            ...all,
+            comments: all.comments.map((p) => {
+              if (key(p) !== key(comment)) {
+                return p;
+              }
+              const [changed, ...replies] = [p, ...p.replies].map((one) =>
+                one.id === id ? { ...one, hidden } : one
+              );
+              const seen = replies.filter((reply) => !reply.hidden);
+              return {
+                ...p,
+                hidden: changed.hidden,
+                replies,
+                answered: (seen[seen.length - 1] || p).own,
+              };
+            }),
           },
         { revalidate: false }
       );
@@ -678,6 +780,7 @@ export const Comments: FC = () => {
                   }
                   draft={() => draft([comment])}
                   onSent={sent(comment)}
+                  onHidden={hid(comment)}
                   reload={reload}
                 />
               ))}

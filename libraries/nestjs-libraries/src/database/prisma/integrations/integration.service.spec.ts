@@ -593,6 +593,70 @@ describe('IntegrationService.viewerCountries', () => {
     expect(viewerCountries).toHaveBeenLastCalledWith('UC1', 'fresh', 90);
   });
 
+  it('tells what led the viewers to the videos and what they searched for', async () => {
+    const searches = [{ text: 'masal dinle', views: 25 }];
+    const viewerSources = jest.fn().mockResolvedValue([
+      { label: 'Shorts feed', views: 75, minutesWatched: 20 },
+      { label: 'YouTube search', views: 25, minutesWatched: 30 },
+      { label: 'Playlists', views: 0, minutesWatched: 0 },
+    ]);
+    const viewerSearches = jest.fn().mockResolvedValue(searches);
+    const { service } = setup({ viewerSources, viewerSearches });
+
+    expect(await service.viewerSources('org-1', 'channel-1')).toEqual({
+      days: 90,
+      sources: [
+        { label: 'Shorts feed', views: 75, minutesWatched: 20, share: 0.75 },
+        { label: 'YouTube search', views: 25, minutesWatched: 30, share: 0.25 },
+      ],
+      searches,
+    });
+    expect(viewerSources).toHaveBeenCalledWith('UC1', 'stored', 90);
+    expect(viewerSearches).toHaveBeenCalledWith('UC1', 'stored', 90);
+    expect(redis.set.mock.calls.map(([key]) => key)).toEqual([
+      'integration:org-1:channel-1:sources:90',
+      'integration:org-1:channel-1:searches:90',
+    ]);
+  });
+
+  it('tells the sources without the words the platform refused, and asks again', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation();
+    const searches = [{ text: 'masal dinle', views: 4 }];
+    const { service } = setup({
+      viewerSources: jest
+        .fn()
+        .mockResolvedValue([
+          { label: 'Shorts feed', views: 4, minutesWatched: 1 },
+        ]),
+      viewerSearches: jest
+        .fn()
+        .mockRejectedValueOnce(new BadBody('youtube', '{}', '{}', 'No'))
+        .mockResolvedValueOnce(searches),
+    });
+
+    expect(await service.viewerSources('org-1', 'channel-1')).toMatchObject({
+      sources: [{ share: 1 }],
+      searches: null,
+    });
+    expect(redis.set).toHaveBeenCalledTimes(1);
+    expect(await service.viewerSources('org-1', 'channel-1')).toMatchObject({
+      searches,
+    });
+    error.mockRestore();
+  });
+
+  it('has no words for a platform that does not tell them', async () => {
+    const { service } = setup({
+      viewerSources: jest.fn().mockResolvedValue([]),
+    });
+
+    expect(await service.viewerSources('org-1', 'channel-1')).toEqual({
+      days: 90,
+      sources: [],
+      searches: [],
+    });
+  });
+
   it.each([
     ['a channel of another organization', null, {}, 404, 'channel_not_found'],
     ['a platform that can not tell', {}, {}, 400, 'unsupported_provider'],
@@ -866,6 +930,7 @@ describe('IntegrationService comments and languages', () => {
         picture: 'https://cdn/1.jpg',
         identifier: 'full',
         replyMaxLength: 2200,
+        canHide: false,
       },
       {
         id: '2',
@@ -873,6 +938,7 @@ describe('IntegrationService comments and languages', () => {
         picture: 'https://cdn/2.jpg',
         identifier: 'full',
         replyMaxLength: 2200,
+        canHide: false,
       },
     ]);
     expect(channelComments).toHaveBeenCalledWith(
@@ -1090,6 +1156,85 @@ describe('IntegrationService comments and languages', () => {
     expect(
       await code(service.replyToComment('org-2', '1', 'a', 'Thanks!'))
     ).toMatchObject({ code: 'channel_not_found' });
+  });
+
+  it.each([
+    ['a comment', 'a', (list: any[]) => list[0]],
+    ['a reply', 'a.1', (list: any[]) => list[0].replies[1]],
+  ])('hides %s and shows it again', async (_name, id, find) => {
+    const hideComment = jest.fn().mockResolvedValue(undefined);
+    const { service } = setup([channel('1')], { hideComment });
+    redis.get.mockResolvedValue(
+      JSON.stringify([comment('a', 1, [true, false]), comment('b', 2)])
+    );
+
+    for (const hidden of [true, false]) {
+      redis.set.mockClear();
+      expect(await service.hideComment('org-1', '1', id, hidden)).toEqual({
+        hidden,
+      });
+      expect(hideComment).toHaveBeenLastCalledWith('stored', id, hidden);
+
+      const [key, saved, ...keep] = redis.set.mock.calls[0];
+      expect([key, ...keep]).toEqual([
+        'integration:org-1:1:comments',
+        'KEEPTTL',
+        'XX',
+      ]);
+      expect(find(JSON.parse(saved)).hidden).toBe(hidden);
+      expect(saved.match(/"hidden"/g)).toHaveLength(1);
+    }
+  });
+
+  it('does not count a hidden reply as the last word', async () => {
+    const spam = comment('a', 1, [true, false]);
+    (spam.replies[1] as any).hidden = true;
+    const { service } = setup([channel('1')], {
+      channelComments: jest.fn().mockResolvedValue([spam]),
+      hideComment: jest.fn(),
+    });
+
+    const { comments, channels } = await service.comments('org-1');
+
+    expect(comments[0].answered).toBe(true);
+    expect(channels[0].canHide).toBe(true);
+  });
+
+  it('says why a comment was not hidden and leaves the list as it is', async () => {
+    const { service } = setup([channel('1')], {
+      hideComment: jest
+        .fn()
+        .mockRejectedValue(
+          new BadBody('full', '{"error":{"message":"Not yours"}}', '{}')
+        ),
+    });
+    expect(await code(service.hideComment('org-1', '1', 'a', true))).toEqual({
+      code: 'hide_refused',
+      message: 'Not yours',
+    });
+    expect(
+      await code(service.hideComment('org-2', '1', 'a', true))
+    ).toMatchObject({ code: 'channel_not_found' });
+    expect(redis.set).not.toHaveBeenCalled();
+
+    const { service: without } = setup([channel('1')], {});
+    expect(
+      await code(without.hideComment('org-1', '1', 'a', true))
+    ).toMatchObject({ code: 'unsupported_provider' });
+  });
+
+  it('reads the comments again when nobody knows whether one was hidden', async () => {
+    const { service } = setup([channel('1')], {
+      hideComment: jest
+        .fn()
+        .mockRejectedValue(new UnknownOutcome('full', '{}')),
+    });
+
+    expect(
+      await code(service.hideComment('org-1', '1', 'a', true))
+    ).toMatchObject({ code: 'hide_unknown' });
+    expect(redis.del).toHaveBeenCalledWith('integration:org-1:1:comments');
+    expect(redis.set).not.toHaveBeenCalled();
   });
 
   it('sends a notification with the stored token, and a new one after a refusal', async () => {

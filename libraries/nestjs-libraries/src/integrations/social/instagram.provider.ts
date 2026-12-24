@@ -1766,8 +1766,9 @@ export class InstagramProvider
       author: comment.username ? `@${comment.username}` : '',
       createdAt: dayjs(comment.timestamp).toISOString(),
       own: !!comment.username && comment.username === username,
+      ...(comment.hidden ? { hidden: true } : {}),
     });
-    const fields = 'id,text,username,timestamp';
+    const fields = 'id,text,username,timestamp,hidden';
     const read = async (path: string) =>
       (
         await this.fetch(
@@ -1821,6 +1822,22 @@ export class InstagramProvider
       'comment reply'
     );
     return { id };
+  }
+
+  async hideComment(
+    token: string,
+    commentId: string,
+    hidden: boolean,
+    type = 'graph.facebook.com'
+  ) {
+    const [accessToken] = token.split('___');
+    await this.fetchOnce(
+      `https://${type}/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+        commentId
+      )}?hide=${hidden}&access_token=${accessToken}`,
+      { method: 'POST' },
+      'hide comment'
+    );
   }
 
   private async channelVideo(

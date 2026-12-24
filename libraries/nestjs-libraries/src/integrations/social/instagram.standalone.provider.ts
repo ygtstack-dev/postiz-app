@@ -372,6 +372,15 @@ export class InstagramStandaloneProvider
     );
   }
 
+  async hideComment(accessToken: string, commentId: string, hidden: boolean) {
+    return instagramProvider.hideComment(
+      accessToken,
+      commentId,
+      hidden,
+      'graph.instagram.com'
+    );
+  }
+
   async postAnalytics(
     integrationId: string,
     accessToken: string,

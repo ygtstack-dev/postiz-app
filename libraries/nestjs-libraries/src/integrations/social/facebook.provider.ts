@@ -1950,8 +1950,9 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       author: comment.from?.name || '',
       createdAt: dayjs(comment.created_time).toISOString(),
       own: String(comment.from?.id) === id,
+      ...(comment.is_hidden ? { hidden: true } : {}),
     });
-    const fields = 'id,message,from,created_time';
+    const fields = 'id,message,from,created_time,is_hidden';
     const newest = 'comments.order(reverse_chronological)';
 
     const { data } = await (
@@ -2000,6 +2001,22 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       'comment reply'
     );
     return { id };
+  }
+
+  async hideComment(accessToken: string, commentId: string, hidden: boolean) {
+    await this.fetchOnce(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+        commentId
+      )}?access_token=${accessToken}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ is_hidden: hidden }),
+      },
+      'hide comment'
+    );
   }
 
   private async channelVideo(

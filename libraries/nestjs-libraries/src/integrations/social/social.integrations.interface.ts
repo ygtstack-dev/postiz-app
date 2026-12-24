@@ -97,6 +97,16 @@ export interface IAuthenticator {
     accessToken: string,
     days: number
   ): Promise<ViewerCountry[]>; // Where the viewers of the channel were in the last `days`, most views first, without the views whose country is not known; read only
+  viewerSources?(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerSource[]>; // What led the viewers to the videos of the channel in the last `days`, most views first; read only
+  viewerSearches?(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerSearch[]>; // The words they searched for on the platform, for a provider with viewerSources; read only
   videoUrlAt?(videoId: string, second: number): string; // The address of a published video that starts at a whole second of it
   channelComments?(
     id: string,
@@ -108,6 +118,11 @@ export interface IAuthenticator {
     commentId: string,
     message: string
   ): Promise<{ id: string }>; // A public reply of the channel under a comment of channelComments, sent once (fetchOnce)
+  hideComment?(
+    accessToken: string,
+    commentId: string,
+    hidden: boolean
+  ): Promise<void>; // Takes a comment of a viewer out of the public view, or back into it. A way that cannot be undone is not one
   sendNotification?(accessToken: string, text: string): Promise<void>; // A short plain text to the chat of the channel, for its own people. Sent once: throws UnknownOutcome when the platform may have it, any other error when it surely does not
   videoTexts?(accessToken: string, videoId: string): Promise<VideoTexts>; // The title and the description a published video has now
   videoCaptions?(
@@ -129,6 +144,7 @@ export interface ChannelReply {
   author: string; // Empty when the platform does not say who
   createdAt: string; // ISO
   own: boolean; // Written by the channel itself
+  hidden?: boolean; // Out of the public view, only when the platform still lists it
 }
 
 export interface ChannelComment extends ChannelReply {
@@ -168,6 +184,17 @@ export interface ViewerCountry {
   views: number;
   minutesWatched: number;
   averageWatched: number; // Of a video, 0-1
+}
+
+export interface ViewerSource {
+  label: string; // In English, the page translates it like the labels of the metrics
+  views: number;
+  minutesWatched: number;
+}
+
+export interface ViewerSearch {
+  text: string;
+  views: number;
 }
 
 export interface AnalyticsBreakdown {

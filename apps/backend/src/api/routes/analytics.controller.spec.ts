@@ -22,7 +22,11 @@ jest.mock(
 describe('the routes of the analytics', () => {
   let app: INestApplication;
   let base: string;
-  const channels = { checkAnalytics: jest.fn(), viewerCountries: jest.fn() };
+  const channels = {
+    checkAnalytics: jest.fn(),
+    viewerCountries: jest.fn(),
+    viewerSources: jest.fn(),
+  };
   const posts = { checkPostAnalytics: jest.fn() };
   const metrics = { history: jest.fn(), moments: jest.fn() };
   const all = { ...channels, ...posts, ...metrics };
@@ -58,6 +62,7 @@ describe('the routes of the analytics', () => {
     ['/post/post-1/history', 'history', ['org-1', 'post-1']],
     ['/post/post-1?date=7', 'checkPostAnalytics', ['org-1', 'post-1', 7]],
     ['/channel-1/countries', 'viewerCountries', ['org-1', 'channel-1']],
+    ['/channel-1/sources', 'viewerSources', ['org-1', 'channel-1']],
     [
       '/channel-1?date=7',
       'checkAnalytics',

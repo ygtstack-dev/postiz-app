@@ -2376,6 +2376,64 @@ describe('YoutubeProvider.viewerCountries', () => {
     ).rejects.toBeInstanceOf(BadBody);
   });
 
+  it('tells what led the viewers to the videos, the rare ways as one', async () => {
+    const calls = mock({
+      columnHeaders: [
+        'insightTrafficSourceType',
+        'views',
+        'estimatedMinutesWatched',
+      ].map((name) => ({ name })),
+      rows: [
+        ['YT_SEARCH', 40, 30],
+        ['LIVE_REDIRECT', 3, 2],
+        ['SHORTS', 900, 200],
+        // one YouTube adds later
+        ['SOMETHING_NEW', 4, 1],
+      ],
+    });
+
+    expect(
+      await new YoutubeProvider().viewerSources('UC1', 'token', 90)
+    ).toEqual([
+      { label: 'Shorts feed', views: 900, minutesWatched: 200 },
+      { label: 'YouTube search', views: 40, minutesWatched: 30 },
+      { label: 'Other', views: 7, minutesWatched: 3 },
+    ]);
+
+    const { searchParams } = new URL(String(calls.mock.calls[0][0]));
+    expect(searchParams.get('dimensions')).toBe('insightTrafficSourceType');
+    expect(searchParams.get('metrics')).toBe('views,estimatedMinutesWatched');
+  });
+
+  it('tells the words the viewers searched for', async () => {
+    const calls = mock({
+      columnHeaders: ['insightTrafficSourceDetail', 'views'].map((name) => ({
+        name,
+      })),
+      rows: [
+        ['masal dinle', 25],
+        ['uyku masalı', 9],
+      ],
+    });
+
+    expect(
+      await new YoutubeProvider().viewerSearches('UC1', 'token', 90)
+    ).toEqual([
+      { text: 'masal dinle', views: 25 },
+      { text: 'uyku masalı', views: 9 },
+    ]);
+
+    const { searchParams } = new URL(String(calls.mock.calls[0][0]));
+    // YouTube refuses this report without a sort and for more than 25 rows
+    expect(Object.fromEntries(searchParams)).toMatchObject({
+      dimensions: 'insightTrafficSourceDetail',
+      filters: 'insightTrafficSourceType==YT_SEARCH',
+      metrics: 'views',
+      sort: '-views',
+      maxResults: '25',
+    });
+  });
+
   it('gives the address of a second of a video', () => {
     expect(new YoutubeProvider().videoUrlAt('a-b_1', 95)).toBe(
       'https://www.youtube.com/watch?v=a-b_1&t=95s'
@@ -2510,6 +2568,7 @@ describe('YoutubeProvider comments and languages', () => {
     // it can be there although the answer is an error
     for (const answer of [
       () => new Response('{"error":{"message":"backend"}}', { status: 500 }),
+      () => new Response(null, { status: 204 }),
       () => {
         throw new TypeError('fetch failed');
       },
@@ -2534,6 +2593,26 @@ describe('YoutubeProvider comments and languages', () => {
       details: [
         expect.objectContaining({ json: expect.stringContaining('closed') }),
       ],
+    });
+  });
+
+  it.each([
+    // a rejected comment is listed nowhere, so nobody could show it again
+    [true, 'heldForReview'],
+    [false, 'published'],
+  ])('hides a comment (%s) with the status %s', async (hidden, status) => {
+    const calls = mock(() => new Response(null, { status: 204 }));
+
+    await new YoutubeProvider().hideComment('token', 't1.r1', hidden);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: 'POST', token: 'Bearer token' });
+    expect(calls[0].url.pathname).toBe(
+      '/youtube/v3/comments/setModerationStatus'
+    );
+    expect(Object.fromEntries(calls[0].url.searchParams)).toEqual({
+      id: 't1.r1',
+      moderationStatus: status,
     });
   });
 

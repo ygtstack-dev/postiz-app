@@ -71,6 +71,14 @@ export class AnalyticsController {
     return this._integrationService.viewerCountries(org.id, integration);
   }
 
+  @Get('/:integration/sources')
+  async viewerSources(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string
+  ) {
+    return this._integrationService.viewerSources(org.id, integration);
+  }
+
   @Get('/:integration/compare')
   async comparePosts(
     @GetOrgFromRequest() org: Organization,

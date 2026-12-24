@@ -919,11 +919,13 @@ export abstract class SocialAbstract {
     );
   }
 
-  // Sends a text others see at once, one time only, and gives the JSON answer
+  // Sends a text others see at once, one time only, and gives the JSON answer.
+  // `empty` is for a call the platform answers with nothing
   async fetchOnce(
     url: string,
     options: RequestInit,
-    identifier = ''
+    identifier = '',
+    empty = false
   ): Promise<any> {
     let request: Response;
     try {
@@ -934,7 +936,7 @@ export abstract class SocialAbstract {
         dispatcher: getSsrfSafeDispatcher(),
       });
       if (request.ok) {
-        return await request.json();
+        return await (empty ? request.text() : request.json());
       }
     } catch (err) {
       throw new UnknownOutcome(identifier, (err as Error)?.message);

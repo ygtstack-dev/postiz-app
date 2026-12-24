@@ -16,7 +16,7 @@ import { Transform, Type } from 'class-transformer';
 export class ReplyToCommentDto {
   // the ids of the platforms, a part of the address the reply is sent to
   @IsDefined()
-  @Matches(/^[\w.-]{1,200}$/)
+  @Matches(/^(?!\.+$)[\w.-]{1,200}$/)
   commentId: string;
 
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
@@ -32,6 +32,16 @@ export class ReplyToCommentDto {
   @IsString({ each: true })
   @MaxLength(200, { each: true })
   seen?: string[];
+}
+
+export class HideCommentDto {
+  @IsDefined()
+  @Matches(/^(?!\.+$)[\w.-]{1,200}$/)
+  commentId: string;
+
+  @IsDefined()
+  @IsBoolean()
+  hidden: boolean;
 }
 
 export class DraftReplyDto {

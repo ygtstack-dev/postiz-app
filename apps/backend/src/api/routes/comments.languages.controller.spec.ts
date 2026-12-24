@@ -55,7 +55,11 @@ jest.mock('@gitroom/nestjs-libraries/throttler/throttler.provider', () => ({
 describe('comments and languages', () => {
   let app: NestExpressApplication;
   let base: string;
-  const channels = { comments: jest.fn(), replyToComment: jest.fn() };
+  const channels = {
+    comments: jest.fn(),
+    replyToComment: jest.fn(),
+    hideComment: jest.fn(),
+  };
   const posts = {
     videoLanguages: jest.fn(),
     videoCaptions: jest.fn(),
@@ -146,9 +150,37 @@ describe('comments and languages', () => {
     ['a text that is too long', { commentId: '1', message: 'a'.repeat(10001) }],
     // the id is a part of the address the reply is sent to
     ['another address as the id', { commentId: '1/../me', message: 'Hi' }],
+    ['the address above as the id', { commentId: '..', message: 'Hi' }],
   ])('sends no reply with %s', async (_name, body) => {
     expect(await call('POST', '/comments/channel-1/reply', body)).toBe(400);
     expect(channels.replyToComment).not.toHaveBeenCalled();
+  });
+
+  it('hides a comment and shows it again', async () => {
+    for (const hidden of [true, false]) {
+      expect(
+        await call('POST', '/comments/channel-1/hide', {
+          commentId: 't1.r1',
+          hidden,
+        })
+      ).toBe(201);
+      expect(channels.hideComment).toHaveBeenLastCalledWith(
+        'org-1',
+        'channel-1',
+        't1.r1',
+        hidden
+      );
+    }
+  });
+
+  it.each([
+    ['another address as the id', { commentId: '1/../me', hidden: true }],
+    ['the address above as the id', { commentId: '..', hidden: true }],
+    ['no word on what to do', { commentId: '1' }],
+    ['a text for it', { commentId: '1', hidden: 'false' }],
+  ])('hides nothing with %s', async (_name, body) => {
+    expect(await call('POST', '/comments/channel-1/hide', body)).toBe(400);
+    expect(channels.hideComment).not.toHaveBeenCalled();
   });
 
   it('drafts replies to at most ten comments', async () => {

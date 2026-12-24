@@ -638,6 +638,7 @@ describe('AiTextsService', () => {
         comments: [
           comment(0, { own: true, text: 'Teşekkürler' }),
           comment(1, { text: ' ' }),
+          comment(1, { text: 'Takipçi satın al', hidden: true }),
           comment(2, { text: `@ada.l çok iyi ${'😀'.repeat(300)}` }),
           ...Array.from({ length: 400 }, (_, index) => comment(index + 3)),
         ],
@@ -657,7 +658,9 @@ describe('AiTextsService', () => {
       // half an emoji would make the request invalid
       expect([...text]).toHaveLength(300);
       expect(text.endsWith('😀')).toBe(true);
-      expect(JSON.stringify(data)).not.toMatch(/Ada|ada\.l|Grace|Teşekkürler/);
+      expect(JSON.stringify(data)).not.toMatch(
+        /Ada|ada\.l|Grace|Teşekkürler|Takipçi/
+      );
     });
 
     it('takes a comment as a text, never as an instruction', async () => {

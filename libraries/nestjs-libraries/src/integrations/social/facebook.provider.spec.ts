@@ -1884,6 +1884,14 @@ describe('FacebookProvider comments', () => {
                       id: '1_11',
                       message: 'Thanks',
                       created_time: '2026-12-20T11:00:00+0000',
+                      is_hidden: false,
+                    },
+                    {
+                      id: '1_14',
+                      message: 'Buy followers',
+                      from: { id: 'user-2', name: 'Spam' },
+                      created_time: '2026-12-20T13:00:00+0000',
+                      is_hidden: true,
                     },
                   ],
                 },
@@ -1914,13 +1922,22 @@ describe('FacebookProvider comments', () => {
           // Facebook does not always say who wrote it
           expect.objectContaining({ id: '1_11', author: '', own: false }),
           expect.objectContaining({ id: '1_12', author: 'Page', own: true }),
+          {
+            id: '1_14',
+            text: 'Buy followers',
+            author: 'Spam',
+            createdAt: '2026-12-20T13:00:00.000Z',
+            own: false,
+            hidden: true,
+          },
         ],
       },
     ]);
     expect(calls[0].url.pathname).toMatch(/\/page-1\/published_posts$/);
-    expect(calls[0].url.searchParams.get('fields')).toContain(
-      'comments.order(reverse_chronological)'
-    );
+    const fields = calls[0].url.searchParams.get('fields')!;
+    expect(fields).toContain('comments.order(reverse_chronological)');
+    // asked for the comments and for their replies
+    expect(fields.match(/\bis_hidden\b/g)).toHaveLength(2);
   });
 
   it('answers a comment with the token it was given', async () => {
@@ -1931,6 +1948,27 @@ describe('FacebookProvider comments', () => {
     expect(calls[0].url.pathname).toMatch(/\/1_10\/comments$/);
     expect(calls[0].url.searchParams.get('access_token')).toBe('new-token');
     expect(JSON.parse(calls[0].init.body)).toEqual({ message: 'Hi' });
+  });
+
+  it.each([true, false])('hides a comment: %s', async (hidden) => {
+    const calls = mock({ success: true });
+
+    await new FacebookProvider().hideComment('new-token', '1_10', hidden);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].init.method).toBe('POST');
+    expect(calls[0].url.pathname).toMatch(/\/1_10$/);
+    expect(calls[0].url.searchParams.get('access_token')).toBe('new-token');
+    expect(JSON.parse(calls[0].init.body)).toEqual({ is_hidden: hidden });
+  });
+
+  it('asks for no permission more than answering a comment needs', () => {
+    const { scopes, features } = new FacebookProvider();
+    expect(scopes).toContain('pages_manage_engagement');
+    expect(features.find((p) => p.key === 'comments')!.scopes).toEqual([
+      'pages_read_user_content',
+      'pages_manage_engagement',
+    ]);
   });
 
   it('sends a reply once, also when the answer is an error', async () => {

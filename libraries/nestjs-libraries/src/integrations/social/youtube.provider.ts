@@ -10,6 +10,8 @@ import {
   SocialProvider,
   VideoTexts,
   ViewerCountry,
+  ViewerSearch,
+  ViewerSource,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration } from '@prisma/client';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -28,7 +30,7 @@ import {
   rangeReadFailure,
   stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
-import { chunk, sortBy, sumBy } from 'lodash';
+import { chunk, groupBy, orderBy, sortBy, sumBy, zipObject } from 'lodash';
 import * as process from 'node:process';
 import dayjs from 'dayjs';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -57,6 +59,25 @@ const REACH_COLUMNS = [
 ];
 const REACH_PERCENT = 'youtube-reach-percent';
 const REACH_REPORT = 'channel_reach_basic_a1';
+// the values of insightTrafficSourceType, the rare ones are counted as "Other"
+const VIEWER_SOURCES: Record<string, string> = {
+  ADVERTISING: 'Ads',
+  END_SCREEN: 'End screens',
+  EXT_URL: 'Other websites and apps',
+  HASHTAGS: 'Hashtag pages',
+  NOTIFICATION: 'Notifications',
+  NO_LINK_EMBEDDED: 'Embedded on other websites',
+  NO_LINK_OTHER: 'Direct or unknown',
+  PLAYLIST: 'Playlists',
+  RELATED_VIDEO: 'Suggested videos',
+  SHORTS: 'Shorts feed',
+  SHORTS_CONTENT_LINKS: 'Links in Shorts',
+  SOUND_PAGE: 'Sound pages',
+  SUBSCRIBER: 'Home page and subscriptions',
+  YT_CHANNEL: 'Channel page',
+  YT_OTHER_PAGE: 'Other YouTube pages',
+  YT_SEARCH: 'YouTube search',
+};
 const RETENTION_METRICS = 'audienceWatchRatio,relativeRetentionPerformance';
 const WATCH_METRICS = [
   ['engagedViews', 'engaged_views', 'Engaged Views'],
@@ -2054,19 +2075,18 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     return videos.slice(0, MAX_CHANNEL_VIDEOS);
   }
 
-  async viewerCountries(
-    id: string,
+  // The rows of a report of the whole channel
+  private async channelReport(
     accessToken: string,
-    days: number
-  ): Promise<ViewerCountry[]> {
+    days: number,
+    report: Record<string, string>
+  ): Promise<Record<string, any>[]> {
     const end = dayjs().tz(YOUTUBE_TIMEZONE);
     const query = new URLSearchParams({
       ids: 'channel==MINE',
       startDate: end.subtract(days, 'day').format('YYYY-MM-DD'),
       endDate: end.format('YYYY-MM-DD'),
-      metrics: 'views,estimatedMinutesWatched,averageViewPercentage',
-      dimensions: 'country',
-      sort: '-views',
+      ...report,
     });
     const { columnHeaders, rows } = await (
       await this.fetch(
@@ -2074,22 +2094,82 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
         { headers: { Authorization: `Bearer ${accessToken}` } }
       )
     ).json();
-    const columns = (columnHeaders || []).map((p: any) => p.name);
-    const value = (row: any[], name: string) => row[columns.indexOf(name)];
+    const columns: string[] = (columnHeaders || []).map((p: any) => p.name);
+    return (rows || []).map((row: any[]) => zipObject(columns, row));
+  }
+
+  async viewerCountries(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerCountry[]> {
+    const rows = await this.channelReport(accessToken, days, {
+      metrics: 'views,estimatedMinutesWatched,averageViewPercentage',
+      dimensions: 'country',
+      sort: '-views',
+    });
 
     return (
-      (rows || [])
+      rows
         // the code of the views YouTube knows no country for
-        .filter((row: any[]) => value(row, 'country') !== 'ZZ')
-        .map((row: any[]) => ({
-          country: value(row, 'country'),
-          views: Number(value(row, 'views')) || 0,
-          minutesWatched: Number(value(row, 'estimatedMinutesWatched')) || 0,
+        .filter((row) => row.country !== 'ZZ')
+        .map((row) => ({
+          country: row.country,
+          views: Number(row.views) || 0,
+          minutesWatched: Number(row.estimatedMinutesWatched) || 0,
           averageWatched: +(
-            (Number(value(row, 'averageViewPercentage')) || 0) / 100
+            (Number(row.averageViewPercentage) || 0) / 100
           ).toFixed(4),
         }))
     );
+  }
+
+  async viewerSources(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerSource[]> {
+    const rows = await this.channelReport(accessToken, days, {
+      metrics: 'views,estimatedMinutesWatched',
+      dimensions: 'insightTrafficSourceType',
+    });
+    const sources = groupBy(
+      rows,
+      (row) => VIEWER_SOURCES[row.insightTrafficSourceType] || 'Other'
+    );
+
+    return orderBy(
+      Object.entries(sources).map(([label, parts]) => ({
+        label,
+        views: sumBy(parts, (row) => Number(row.views) || 0),
+        minutesWatched: sumBy(
+          parts,
+          (row) => Number(row.estimatedMinutesWatched) || 0
+        ),
+      })),
+      'views',
+      'desc'
+    );
+  }
+
+  async viewerSearches(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerSearch[]> {
+    const rows = await this.channelReport(accessToken, days, {
+      metrics: 'views',
+      dimensions: 'insightTrafficSourceDetail',
+      filters: 'insightTrafficSourceType==YT_SEARCH',
+      sort: '-views',
+      // the most YouTube gives
+      maxResults: '25',
+    });
+
+    return rows.map((row) => ({
+      text: String(row.insightTrafficSourceDetail),
+      views: Number(row.views) || 0,
+    }));
   }
 
   videoUrlAt(videoId: string, second: number) {
@@ -2187,6 +2267,23 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       this.identifier
     );
     return { id };
+  }
+
+  async hideComment(accessToken: string, commentId: string, hidden: boolean) {
+    const query = new URLSearchParams({
+      id: commentId,
+      // YouTube Studio lists a held comment, a "rejected" one is listed nowhere
+      moderationStatus: hidden ? 'heldForReview' : 'published',
+    });
+    await this.fetchOnce(
+      `https://www.googleapis.com/youtube/v3/comments/setModerationStatus?${query}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+      this.identifier,
+      true
+    );
   }
 
   private channelVideo(video: any): ChannelVideo {

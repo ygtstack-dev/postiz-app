@@ -492,6 +492,14 @@ describe('InstagramProvider comments', () => {
                     text: 'Thanks',
                     username: 'show',
                     timestamp: '2026-12-20T12:00:00+0000',
+                    hidden: false,
+                  },
+                  {
+                    id: 'c4',
+                    text: 'Buy followers',
+                    username: 'spam',
+                    timestamp: '2026-12-20T13:00:00+0000',
+                    hidden: true,
                   },
                 ],
               },
@@ -533,11 +541,23 @@ describe('InstagramProvider comments', () => {
             createdAt: '2026-12-20T12:00:00.000Z',
             own: true,
           },
+          {
+            id: 'c4',
+            text: 'Buy followers',
+            author: '@spam',
+            createdAt: '2026-12-20T13:00:00.000Z',
+            own: false,
+            hidden: true,
+          },
         ],
       },
     ]);
     expect(calls[0].hostname).toBe('graph.facebook.com');
     expect(calls[0].searchParams.get('access_token')).toBe('page-token');
+    // asked for the comments and for their replies
+    expect(
+      calls[1].searchParams.get('fields')!.match(/\bhidden\b/g)
+    ).toHaveLength(2);
   });
 
   it('uses the name of the connection when the current one can not be read', async () => {
@@ -559,14 +579,37 @@ describe('InstagramProvider comments', () => {
     const provider = new InstagramStandaloneProvider();
     await provider.channelComments('ig-1', 'token', { profile: 'x' } as any);
     await provider.replyToComment('token', 'c1', 'Hi');
+    await provider.hideComment('token', 'c1', true);
 
     expect(calls.map((url) => url.hostname)).toEqual([
+      'graph.instagram.com',
       'graph.instagram.com',
       'graph.instagram.com',
       'graph.instagram.com',
     ]);
     expect(calls[2].pathname).toMatch(/\/c1\/replies$/);
     expect(calls[2].searchParams.get('message')).toBe('Hi');
+  });
+
+  it.each([true, false])('hides a comment: %s', async (hidden) => {
+    const calls = mock({ success: true });
+
+    await new InstagramProvider().hideComment(
+      'page-token___user-token',
+      'c1',
+      hidden
+    );
+
+    expect(calls).toHaveLength(1);
+    expect((global.fetch as jest.Mock).mock.calls[0][1]).toMatchObject({
+      method: 'POST',
+    });
+    expect(calls[0].hostname).toBe('graph.facebook.com');
+    expect(calls[0].pathname).toMatch(/\/c1$/);
+    expect(Object.fromEntries(calls[0].searchParams)).toEqual({
+      hide: String(hidden),
+      access_token: 'page-token',
+    });
   });
 
   it.each([

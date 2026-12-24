@@ -393,7 +393,7 @@ export class AiTextsService {
   private async sortComments(orgId: string): Promise<CommentSubjects> {
     const list = await this._integrationService.comments(orgId);
     const comments = list.comments
-      .filter(({ own, text }) => !own && text.trim())
+      .filter(({ own, hidden, text }) => !own && !hidden && text.trim())
       .slice(0, MAX_COMMENTS);
     if (comments.length < MIN_COMMENTS) {
       throw this.failed(

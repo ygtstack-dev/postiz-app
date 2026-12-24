@@ -19,6 +19,7 @@ import { BestTimes } from '@gitroom/frontend/components/platform-analytics/analy
 import { ComparePosts } from '@gitroom/frontend/components/platform-analytics/analytics.compare';
 import { ChannelVideos } from '@gitroom/frontend/components/platform-analytics/analytics.channel.videos';
 import { ViewerCountries } from '@gitroom/frontend/components/platform-analytics/analytics.countries';
+import { ViewerSources } from '@gitroom/frontend/components/platform-analytics/analytics.sources';
 import { useReconnect } from '@gitroom/frontend/components/launches/reconnect.suggested';
 
 // Headline numbers on top (fewer on phones), the rest in the "More metrics" list
@@ -249,6 +250,9 @@ export const RenderAnalytics: FC<{
 
       <ComparePosts integrationId={integration.id} />
       <BestTimes integrationId={integration.id} />
+
+      {(integration as Integration & { viewerSources?: boolean })
+        .viewerSources && <ViewerSources integrationId={integration.id} />}
 
       {(integration as Integration & { viewerCountries?: boolean })
         .viewerCountries && (

@@ -13,7 +13,6 @@ import {
   ChannelReply,
   ChannelVideo,
   SocialProvider,
-  ViewerCountry,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration, Organization } from '@prisma/client';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -46,7 +45,7 @@ import {
 
 dayjs.extend(utc);
 
-const COUNTRIES_DAYS = 90;
+const VIEWERS_DAYS = 90;
 // of the views, less is worth no translation
 const LANGUAGE_MIN_SHARE = 0.01;
 
@@ -529,45 +528,82 @@ export class IntegrationService {
     return videos;
   }
 
-  // Where the viewers of a channel were and the languages spoken most there.
-  // The platforms are days late with it, so it is kept for half a day.
-  async viewerCountries(orgId: string, id: string) {
-    const { integration, provider } = await this.channelWith(
-      orgId,
-      id,
-      'viewerCountries',
-      {
-        code: 'unsupported_provider',
-        message: 'do not tell where their viewers are',
-      }
-    );
-
-    const key = `integration:${orgId}:${id}:countries:${COUNTRIES_DAYS}`;
+  // What a platform tells about the viewers of a channel. It is days late with
+  // it, so it is kept for half a day.
+  private async aboutViewers<T>(
+    orgId: string,
+    {
+      integration,
+      provider,
+    }: { integration: Integration; provider: SocialProvider },
+    name: string,
+    call: (token: string) => Promise<T>
+  ): Promise<T> {
+    const key = `integration:${orgId}:${integration.id}:${name}:${VIEWERS_DAYS}`;
     const cached = await ioRedis.get(key);
-    const rows: ViewerCountry[] = cached
-      ? JSON.parse(cached)
-      : await this.callChannel(
-          integration,
-          provider,
-          'countries_refused',
-          (token) =>
-            provider.viewerCountries!(
-              integration.internalId,
-              token,
-              COUNTRIES_DAYS
-            )
-        );
-    if (!cached) {
-      await ioRedis.set(
-        key,
-        JSON.stringify(rows),
-        'EX',
-        !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
-          ? 1
-          : 12 * 60 * 60
-      );
+    if (cached) {
+      return JSON.parse(cached);
     }
 
+    const rows = await this.callChannel(
+      integration,
+      provider,
+      `${name}_refused`,
+      call
+    );
+    await ioRedis.set(
+      key,
+      JSON.stringify(rows),
+      'EX',
+      !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
+        ? 1
+        : 12 * 60 * 60
+    );
+    return rows;
+  }
+
+  // What led the viewers to the videos of a channel, and what they searched for
+  async viewerSources(orgId: string, id: string) {
+    const channel = await this.channelWith(orgId, id, 'viewerSources', {
+      code: 'unsupported_provider',
+      message: 'do not tell how their viewers found them',
+    });
+    const { integration, provider } = channel;
+
+    const rows = await this.aboutViewers(orgId, channel, 'sources', (token) =>
+      provider.viewerSources!(integration.internalId, token, VIEWERS_DAYS)
+    );
+    // null when they cannot be read now, the sources are good without them
+    const searches = provider.viewerSearches
+      ? await this.aboutViewers(orgId, channel, 'searches', (token) =>
+          provider.viewerSearches!(integration.internalId, token, VIEWERS_DAYS)
+        ).catch((err) => {
+          console.error(`Could not read the searches of ${id}:`, err?.message);
+          return null;
+        })
+      : [];
+    const views = sumBy(rows, 'views');
+
+    return {
+      days: VIEWERS_DAYS,
+      sources: rows
+        .filter((row) => row.views > 0)
+        .map((row) => ({ ...row, share: row.views / views })),
+      searches,
+    };
+  }
+
+  // Where the viewers of a channel were and the languages spoken most there
+  async viewerCountries(orgId: string, id: string) {
+    const channel = await this.channelWith(orgId, id, 'viewerCountries', {
+      code: 'unsupported_provider',
+      message: 'do not tell where their viewers are',
+    });
+    const { integration, provider } = channel;
+
+    const rows = await this.aboutViewers(orgId, channel, 'countries', (token) =>
+      provider.viewerCountries!(integration.internalId, token, VIEWERS_DAYS)
+    );
     const views = sumBy(rows, 'views');
     const countries = rows
       .filter((row) => row.views > 0)
@@ -576,7 +612,7 @@ export class IntegrationService {
     const own = provider.captionsLanguage?.toLowerCase().split(/[-_]/)[0];
 
     return {
-      days: COUNTRIES_DAYS,
+      days: VIEWERS_DAYS,
       countries,
       languages: orderBy(
         Object.entries(
@@ -626,25 +662,31 @@ export class IntegrationService {
     );
 
     return {
-      channels: integrations.map((p, index) => ({
-        id: p.id,
-        name: p.customName || p.name,
-        picture: p.picture,
-        identifier: p.providerIdentifier,
-        replyMaxLength: this._integrationManager.getSocialIntegration(
+      channels: integrations.map((p, index) => {
+        const provider = this._integrationManager.getSocialIntegration(
           p.providerIdentifier
-        ).replyMaxLength,
-        error: lists[index].error as
-          | { code: string; message?: string }
-          | undefined,
-      })),
+        );
+        return {
+          id: p.id,
+          name: p.customName || p.name,
+          picture: p.picture,
+          identifier: p.providerIdentifier,
+          replyMaxLength: provider.replyMaxLength,
+          canHide: !!provider.hideComment,
+          error: lists[index].error as
+            | { code: string; message?: string }
+            | undefined,
+        };
+      }),
       comments: orderBy(
         lists.flatMap(({ comments }, index) =>
           comments.map((comment) => ({
             ...comment,
             channel: integrations[index].id,
             // the channel had the last word
-            answered: (last(comment.replies) || comment).own,
+            answered: (
+              last(comment.replies.filter((p) => !p.hidden)) || comment
+            ).own,
           }))
         ),
         'createdAt',
@@ -783,20 +825,74 @@ export class IntegrationService {
   ) {
     try {
       await ioRedis.set(repliedKey, reply.id, 'EX', 24 * 60 * 60);
-      const cached: ChannelComment[] = JSON.parse(
-        (await ioRedis.get(key)) || '[]'
-      );
-      const comment = cached.find((p) => p.id === commentId);
-      if (comment) {
-        comment.replies.push(reply);
-        await ioRedis.set(key, JSON.stringify(cached), 'KEEPTTL', 'XX');
-      }
+      await this.changeKept(key, (comments) => {
+        const comment = comments.find((p) => p.id === commentId);
+        comment?.replies.push(reply);
+        return !!comment;
+      });
     } catch (err) {
       console.error(
         `Could not keep the reply to ${commentId}:`,
         (err as Error)?.message
       );
     }
+  }
+
+  // Changes the kept list of the comments, unless `change` found nothing in it
+  private async changeKept(
+    key: string,
+    change: (comments: ChannelComment[]) => boolean
+  ) {
+    const cached: ChannelComment[] = JSON.parse(
+      (await ioRedis.get(key)) || '[]'
+    );
+    if (change(cached)) {
+      await ioRedis.set(key, JSON.stringify(cached), 'KEEPTTL', 'XX');
+    }
+  }
+
+  // Takes a comment of a viewer, or a reply, out of the public view of the
+  // platform or back into it
+  async hideComment(
+    orgId: string,
+    id: string,
+    commentId: string,
+    hidden: boolean
+  ) {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'hideComment',
+      { code: 'unsupported_provider', message: 'do not hide comments' }
+    );
+    const key = `integration:${orgId}:${id}:comments`;
+    try {
+      await this.callChannel(integration, provider, 'hide_refused', (token) =>
+        provider.hideComment!(token, commentId, hidden)
+      );
+    } catch (err) {
+      if (!(err instanceof UnknownOutcome)) {
+        throw err;
+      }
+      // the next look at the list shows whether it is hidden
+      await ioRedis.del(key).catch(() => undefined);
+      throw new HttpException(
+        { code: 'hide_unknown', message: err.message },
+        503
+      );
+    }
+    await this.changeKept(key, (comments) => {
+      const comment = comments
+        .flatMap((p): ChannelReply[] => [p, ...p.replies])
+        .find((p) => p.id === commentId);
+      if (comment) {
+        comment.hidden = hidden;
+      }
+      return !!comment;
+    }).catch((err) =>
+      console.error(`Could not keep that ${commentId} changed:`, err?.message)
+    );
+    return { hidden };
   }
 
   // A short text to the chat of a channel, for its own people. After an

@@ -6,6 +6,7 @@ import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/in
 import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 import {
   DraftRepliesDto,
+  HideCommentDto,
   ReplyToCommentDto,
 } from '@gitroom/nestjs-libraries/dtos/comments/channel.comments.dto';
 import { CheckPolicies } from '@gitroom/backend/services/auth/permissions/permissions.ability';
@@ -60,6 +61,20 @@ export class CommentsController {
       body.commentId,
       body.message,
       body.seen
+    );
+  }
+
+  @Post('/:integration/hide')
+  hideComment(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string,
+    @Body() body: HideCommentDto
+  ) {
+    return this._integrationService.hideComment(
+      org.id,
+      integration,
+      body.commentId,
+      body.hidden
     );
   }
 }
