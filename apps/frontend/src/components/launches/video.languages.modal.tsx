@@ -14,6 +14,7 @@ import clsx from 'clsx';
 import i18next from 'i18next';
 import { chunk } from 'lodash';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
+import { parseSrt } from '@gitroom/helpers/utils/parse.srt';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { useModals } from '@gitroom/frontend/components/layout/new-modal';
@@ -22,10 +23,7 @@ import { Button } from '@gitroom/react/form/button';
 import { Checkbox } from '@gitroom/react/form/checkbox';
 import { Input } from '@gitroom/react/form/input';
 import { Textarea } from '@gitroom/react/form/textarea';
-import {
-  parseSrt,
-  readSrt,
-} from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
+import { readSrt } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
 import { useCaptionsRefusal } from '@gitroom/frontend/components/launches/upload.captions.modal';
 import {
   formatDollars,

@@ -63,6 +63,14 @@ export class AnalyticsController {
     );
   }
 
+  @Get('/:integration/countries')
+  async viewerCountries(
+    @GetOrgFromRequest() org: Organization,
+    @Param('integration') integration: string
+  ) {
+    return this._integrationService.viewerCountries(org.id, integration);
+  }
+
   @Get('/:integration/compare')
   async comparePosts(
     @GetOrgFromRequest() org: Organization,
@@ -95,6 +103,14 @@ export class AnalyticsController {
     @Param('postId') postId: string
   ) {
     return this._postMetricsService.history(org.id, postId);
+  }
+
+  @Get('/post/:postId/moments')
+  async postMoments(
+    @GetOrgFromRequest() org: Organization,
+    @Param('postId') postId: string
+  ) {
+    return this._postMetricsService.moments(org.id, postId);
   }
 
   @Get('/post/:postId')

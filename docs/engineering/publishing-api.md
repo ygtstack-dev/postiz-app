@@ -34,6 +34,10 @@ A post whose media was deleted from the library is refused with 400 `media_delet
 
 Neither fails the post: when YouTube refuses one of them, the video is live and the `error` of the post says what is missing. A label is not added when the previous video has no audio language and the new one gives none (`defaultAudioLanguage`), because YouTube would set it to English.
 
+### Telegram settings of this fork
+
+`send_as_file` (off by default) sends the images and videos of a post as files with their original bytes. The limits, an example of a request and the notifications are in [Telegram](telegram.md).
+
 ## Uploading a large file
 
 `POST /public/v1/upload` takes a file in one request. A proxy often ends that at 100 MB; larger files go in parts:

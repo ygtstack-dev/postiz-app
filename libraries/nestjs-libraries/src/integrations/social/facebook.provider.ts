@@ -22,6 +22,7 @@ import {
   MAX_CHANNEL_VIDEOS,
   RefreshToken,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
   stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
@@ -788,10 +789,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     // has no API to ask whether a story was published, so never publish that
     // item again - stop with an explicit warning instead.
     if (pendingData.attempting != null && pendingData.confirmed) {
-      throw new BadBody(
+      throw new Unconfirmed(
         this.identifier,
-        '{}',
-        '{}',
         'Facebook may have already published part of the story, please check your page before posting again to avoid duplicates'
       );
     }

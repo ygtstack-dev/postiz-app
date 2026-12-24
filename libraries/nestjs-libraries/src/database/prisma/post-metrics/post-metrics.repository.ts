@@ -225,6 +225,26 @@ export class PostMetricsRepository {
     });
   }
 
+  // The channels with a post that reached one of the ages since a moment
+  getChannelsSince(orgId: string, hours: number[], since: Date) {
+    return this._postMetrics.model.postMetrics.findMany({
+      where: {
+        organizationId: orgId,
+        hours: {
+          in: hours,
+        },
+        createdAt: {
+          gte: since,
+        },
+      },
+      distinct: ['integrationId', 'hours'],
+      select: {
+        integrationId: true,
+        hours: true,
+      },
+    });
+  }
+
   // The organizations with a post that reached an age in a period
   async getOrganizations(
     hours: number,

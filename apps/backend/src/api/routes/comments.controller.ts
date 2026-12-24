@@ -37,6 +37,17 @@ export class CommentsController {
     return this._aiTextsService.draftReplies(org.id, body);
   }
 
+  @Get('/subjects')
+  getSubjects(@GetOrgFromRequest() org: Organization) {
+    return this._aiTextsService.lastSubjects(org.id);
+  }
+
+  @Post('/subjects')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  collectSubjects(@GetOrgFromRequest() org: Organization) {
+    return this._aiTextsService.collectSubjects(org.id);
+  }
+
   @Post('/:integration/reply')
   replyToComment(
     @GetOrgFromRequest() org: Organization,

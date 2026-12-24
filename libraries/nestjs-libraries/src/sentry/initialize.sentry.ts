@@ -42,6 +42,8 @@ const secretJson = new RegExp(
   String.raw`(\\{0,7}"(?:${secretNames})\\{0,7}"\s*:\s*\\{0,7}")[^"\\]*`,
   'gi'
 );
+// The token of a bot is a part of the path: /bot<id>:<secret>/method
+const secretPath = /((?:\/|%2F)bot)\d+(?::|%3A)[\w-]+/gi;
 // a secret kept under its own key ({ access_token: '...' })
 const secretKey = new RegExp(`^(?:${secretNames})$`, 'i');
 
@@ -65,6 +67,7 @@ export const scrubSecrets = <T>(
   if (typeof value === 'string') {
     return value
       .replace(secretParams, '$1[Filtered]')
+      .replace(secretPath, '$1[Filtered]')
       .replace(secretJson, '$1[Filtered]') as T;
   }
   if (depth > 6 || !isPlain(value)) {

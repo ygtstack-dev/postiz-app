@@ -19,6 +19,10 @@ import {
   PostHistory,
   usePostHistory,
 } from '@gitroom/frontend/components/platform-analytics/analytics.post.history';
+import {
+  PostMoments,
+  usePostMoments,
+} from '@gitroom/frontend/components/platform-analytics/analytics.moments';
 import { BreakdownPanels } from '@gitroom/frontend/components/platform-analytics/analytics.breakdowns';
 import {
   AnalyticsChart,
@@ -64,6 +68,8 @@ export const StatisticsModal: FC<{
   );
 
   const { data: history } = usePostHistory(postId);
+  // asked together with the rest, so it is there when the window opens
+  usePostMoments(postId);
 
   const isMissing = analyticsData && !Array.isArray(analyticsData) && analyticsData.missing;
 
@@ -174,6 +180,8 @@ export const StatisticsModal: FC<{
               ))}
             </div>
           )}
+
+          <PostMoments postId={postId} />
 
           <PostHistory postId={postId} />
 

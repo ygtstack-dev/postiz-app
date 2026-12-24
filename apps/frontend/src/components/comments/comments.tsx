@@ -27,6 +27,7 @@ import {
   useAiSettings,
 } from '@gitroom/frontend/components/settings/ai-settings.component';
 import { formatDate } from '@gitroom/frontend/components/platform-analytics/analytics.metric';
+import { CommentsSubjects } from '@gitroom/frontend/components/comments/comments.subjects';
 
 interface Reply {
   id: string;
@@ -567,6 +568,7 @@ export const Comments: FC = () => {
         </div>
       ) : (
         <>
+          <CommentsSubjects />
           <div className="flex items-center gap-[12px] flex-wrap">
             <div className="flex p-[4px] border border-newTableBorder rounded-[8px] text-[14px] font-[500] mobile:w-full">
               {tabs.map((tab) => (

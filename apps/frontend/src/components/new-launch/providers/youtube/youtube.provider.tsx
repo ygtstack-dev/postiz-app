@@ -19,9 +19,12 @@ import { Select } from '@gitroom/react/form/select';
 import { Checkbox } from '@gitroom/react/form/checkbox';
 import { YoutubePreview } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.preview';
 import { useIntegration } from '@gitroom/frontend/components/launches/helpers/use.integration';
-import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { YoutubePlaylist } from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.playlist';
 import { SrtCaptions } from '@gitroom/frontend/components/new-launch/providers/captions/srt.captions';
+import {
+  YoutubeCaptionTexts,
+  youtubeDescription,
+} from '@gitroom/frontend/components/new-launch/providers/youtube/youtube.caption.texts';
 const YoutubeSettings: FC = () => {
   const t = useT();
   const type = [
@@ -56,16 +59,10 @@ const YoutubeSettings: FC = () => {
   const playlistId = useWatch({ control, name: 'playlistId' });
   // the post text is the video description (snippet.description), cleaned
   // the same way as when it is posted
-  const description = useMemo(() => {
-    const content = value?.[0]?.content || '';
-    return stripHtmlValidation(
-      'normal',
-      content,
-      true,
-      false,
-      !/<\/?[a-z][\s\S]*>/i.test(content)
-    ).trim();
-  }, [value]);
+  const description = useMemo(
+    () => youtubeDescription(value?.[0]?.content),
+    [value]
+  );
   return (
     <div className="flex flex-col">
       <Input
@@ -193,6 +190,7 @@ const YoutubeSettings: FC = () => {
         />
       </div>
       <SrtCaptions languagePlaceholder="tr" withName />
+      <YoutubeCaptionTexts />
       <div className="flex flex-col gap-[18px]">
         <Checkbox
           label={t('youtube_notify_subscribers', 'Notify subscribers')}

@@ -47,6 +47,7 @@ import {
   TranslateVideoDto,
   VideoCaptionsDto,
 } from '@gitroom/nestjs-libraries/dtos/posts/video.languages.dto';
+import { CaptionTextsDto } from '@gitroom/nestjs-libraries/dtos/posts/caption.texts.dto';
 import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service';
 
 @ApiTags('Posts')
@@ -135,6 +136,16 @@ export class PostsController {
     @Body() body: TranslateVideoDto
   ) {
     return this._aiTextsService.translate(org.id, body);
+  }
+
+  // only writes the texts, a person picks from them
+  @Post('/caption-texts')
+  @CheckPolicies([AuthorizationActions.Create, Sections.AI])
+  async suggestTexts(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: CaptionTextsDto
+  ) {
+    return this._aiTextsService.suggestTexts(org.id, body);
   }
 
   @Post('/should-shortlink')

@@ -19,6 +19,8 @@ import { UpdateTeamMemberRoleDto } from '@gitroom/nestjs-libraries/dtos/settings
 import { ShortlinkPreferenceDto } from '@gitroom/nestjs-libraries/dtos/settings/shortlink-preference.dto';
 import { AiSettingsDto } from '@gitroom/nestjs-libraries/dtos/settings/ai.settings.dto';
 import { AiSettingsService } from '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service';
+import { ChatNotificationsDto } from '@gitroom/nestjs-libraries/dtos/settings/chat.notifications.dto';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
 import { AutoLinkPreviewDto } from '@gitroom/nestjs-libraries/dtos/settings/auto-link-preview.dto';
 import { ApiTags } from '@nestjs/swagger';
 import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
@@ -28,7 +30,8 @@ import { AuthorizationActions, Sections } from '@gitroom/backend/services/auth/p
 export class SettingsController {
   constructor(
     private _organizationService: OrganizationService,
-    private _aiSettingsService: AiSettingsService
+    private _aiSettingsService: AiSettingsService,
+    private _chatNotificationsService: ChatNotificationsService
   ) {}
 
   @Get('/team')
@@ -130,6 +133,26 @@ export class SettingsController {
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async removeAiKey(@GetOrgFromRequest() org: Organization) {
     return this._aiSettingsService.removeKey(org.id);
+  }
+
+  @Get('/notifications')
+  async getChatNotifications(@GetOrgFromRequest() org: Organization) {
+    return this._chatNotificationsService.get(org.id);
+  }
+
+  @Put('/notifications')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async saveChatNotifications(
+    @GetOrgFromRequest() org: Organization,
+    @Body() body: ChatNotificationsDto
+  ) {
+    return this._chatNotificationsService.save(org.id, body);
+  }
+
+  @Post('/notifications/test')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async testChatNotifications(@GetOrgFromRequest() org: Organization) {
+    return this._chatNotificationsService.test(org.id);
   }
 
   @Get('/auto-link-preview')

@@ -898,6 +898,7 @@ describe('PostsService.checkUpcomingPosts', () => {
     const channelProblem = jest.fn().mockResolvedValue(options.channel);
     const inAppNotification = jest.fn().mockResolvedValue(undefined);
     const notify = jest.fn().mockResolvedValue(undefined);
+    const atRisk = jest.fn().mockResolvedValue(undefined);
     const service = new PostsService(
       { getUpcomingPosts } as any,
       {} as any,
@@ -909,7 +910,9 @@ describe('PostsService.checkUpcomingPosts', () => {
       {} as any,
       {} as any,
       { inAppNotification } as any,
-      { notify } as any
+      { notify } as any,
+      {} as any,
+      { atRisk } as any
     );
     jest.spyOn(service, 'getPostsRecursively').mockResolvedValue([
       {
@@ -940,6 +943,7 @@ describe('PostsService.checkUpcomingPosts', () => {
       inAppNotification,
       notify,
       validatePosts,
+      atRisk,
     };
   };
 
@@ -1068,6 +1072,32 @@ describe('PostsService.checkUpcomingPosts', () => {
     expect(other.inAppNotification).toHaveBeenCalledTimes(1);
   });
 
+  // the chat keeps its own list of what it was told: a message it refused is
+  // tried again an hour later
+  it('names every post at risk to the chat, also one told before', async () => {
+    const { service, atRisk, inAppNotification } = setup({
+      channel: 'the channel is disabled',
+      posts: [upcoming(), upcoming({ id: 'post-2' })],
+    });
+
+    await service.checkUpcomingPosts();
+    await service.checkUpcomingPosts();
+
+    expect(inAppNotification).toHaveBeenCalledTimes(1);
+    expect(atRisk).toHaveBeenCalledTimes(2);
+    for (const [posts] of atRisk.mock.calls) {
+      expect(posts).toEqual([
+        {
+          id: 'post-1',
+          organizationId: 'org-1',
+          publishDate: upcoming().publishDate,
+          problems: ['the channel is disabled'],
+        },
+        expect.objectContaining({ id: 'post-2' }),
+      ]);
+    }
+  });
+
   it('asks the platform once for all the posts of a channel', async () => {
     const { service, channelProblem, inAppNotification } = setup({
       channel: 'the channel is disabled',
@@ -1102,6 +1132,217 @@ describe('PostsService.checkUpcomingPosts', () => {
 
     expect(await service.checkUpcomingPosts('post-x')).toBe('post-49');
     expect(getUpcomingPosts).toHaveBeenCalledWith(6, 50, 'post-x');
+  });
+});
+
+describe('PostsService.getFailedPosts', () => {
+  const at = (time: string) => new Date(`2026-12-24T${time}:00.000Z`);
+  const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  const failure = (cause: object, activityType = 'postSocialPending') =>
+    JSON.stringify({ activityType, cause });
+
+  const setup = (post: Record<string, any>) => {
+    const getFailedPosts = jest.fn().mockResolvedValue([
+      {
+        id: 'post-1',
+        publishDate: at('18:00'),
+        publishedAt: null,
+        updatedAt: at('18:05'),
+        failedAt: ago(5),
+        intervalInDays: null,
+        releaseId: null,
+        releaseURL: null,
+        error: 'No Post',
+        reason: null,
+        ...post,
+      },
+    ]);
+    const service = new PostsService(
+      { getFailedPosts } as any,
+      ...(Array(12).fill({}) as [any])
+    );
+    return { service, getFailedPosts };
+  };
+
+  it('asks for the posts of the organization', async () => {
+    const failedAt = ago(5);
+    const { service, getFailedPosts } = setup({ reason: 'Too long', failedAt });
+    const filter = { updatedAt: { gte: at('17:00') } };
+
+    expect(await service.getFailedPosts('org-1', filter)).toEqual([
+      {
+        id: 'post-1',
+        failedAt,
+        reason: 'Too long',
+        code: undefined,
+        online: false,
+      },
+    ]);
+    expect(getFailedPosts).toHaveBeenCalledWith('org-1', filter);
+  });
+
+  it.each([
+    ['a refusal', failure({ type: 'bad_body' }), 1],
+    ['a timeout', failure({ timeoutType: 'START_TO_CLOSE' }), 1],
+    ['a text of the workflow', 'Channel disabled', 1],
+    ['no stored error', null, 1],
+    ['an error the workflow tries again after', failure({ type: 'Error' }), 0],
+    [
+      'a timeout the workflows up to 1.0.5 try again after',
+      failure({ timeoutType: 'START_TO_CLOSE' }, 'postSocial'),
+      0,
+    ],
+  ])(
+    'knows whether the publish is over after %s',
+    async (_name, error, count) => {
+      const { service } = setup({ error });
+      expect(await service.getFailedPosts('org-1', {})).toHaveLength(count);
+    }
+  );
+
+  // the workflows up to 1.1.0 store nothing when their last try failed
+  it.each([
+    ['an unknown error', failure({ type: 'Error' })],
+    ['an error that says nothing', 'null'],
+    [
+      'a timeout of an old workflow',
+      failure({ timeoutType: 'START_TO_CLOSE' }, 'postSocial'),
+    ],
+  ])('takes %s for the last one after an hour', async (_name, error) => {
+    const tried = setup({ error, failedAt: ago(59) });
+    expect(await tried.service.getFailedPosts('org-1', {})).toEqual([]);
+
+    const over = setup({ error, failedAt: ago(61) });
+    expect(await over.service.getFailedPosts('org-1', {})).toMatchObject([
+      { id: 'post-1', code: 'unconfirmed' },
+    ]);
+  });
+
+  // a try of a comment can come hours after the one before, and one that works
+  // does not take the error off the post
+  it('never takes a try of a comment for the last one', async () => {
+    const { service } = setup({
+      error: failure({ type: 'Error' }, 'postComment'),
+      failedAt: ago(300),
+    });
+    expect(await service.getFailedPosts('org-1', {})).toEqual([]);
+
+    const over = setup({
+      error: 'Could not publish after several attempts',
+      releaseId: 'video-1',
+      publishedAt: at('18:01'),
+    });
+    expect(await over.service.getFailedPosts('org-1', {})).toMatchObject([
+      { id: 'post-1', online: true, code: 'unconfirmed' },
+    ]);
+  });
+
+  it.each([
+    ['Refresh channel needed', 'reconnect'],
+    [failure({ type: 'refresh_token' }), 'reconnect'],
+    ['Channel disabled', 'disabled'],
+    ['Could not confirm the post status', 'unconfirmed'],
+    ['Could not publish after several attempts', 'unconfirmed'],
+    [failure({ timeoutType: 'HEARTBEAT' }), 'unconfirmed'],
+    [failure({ type: 'bad_body' }), undefined],
+    [failure({ type: 'bad_body', details: [{ json: '{}' }] }), undefined],
+    [
+      failure({ type: 'bad_body', details: [{ unconfirmed: true }] }),
+      'unconfirmed',
+    ],
+    // the platform had the post already when it refused the channel
+    [failure({ type: 'refresh_token' }, 'checkPostStatus'), 'unconfirmed'],
+    [failure({ type: 'Error' }, 'finalizePost'), 'unconfirmed'],
+    [failure({ type: 'Error' }, 'updatePost'), 'unconfirmed'],
+    ['No Post', undefined],
+  ])('names what %s means', async (error, code) => {
+    const { service } = setup({ error });
+    expect((await service.getFailedPosts('org-1', {}))[0].code).toBe(code);
+  });
+
+  it.each([
+    ['nothing went online', {}, false],
+    [
+      'it went online and something after it failed',
+      { releaseURL: 'https://p/1', publishedAt: at('18:01') },
+      true,
+    ],
+    [
+      'the platform had it before the publish failed',
+      { releaseURL: 'https://p/1' },
+      true,
+    ],
+    [
+      'the platform gave no address',
+      { releaseId: '1', releaseURL: '', publishedAt: at('18:01') },
+      true,
+    ],
+    [
+      'the address is of the publication before it was planned again',
+      { releaseURL: 'https://p/1', publishedAt: at('09:00') },
+      false,
+    ],
+    [
+      'a repeating post failed this time',
+      {
+        releaseURL: 'https://p/1',
+        publishDate: new Date('2026-12-10T18:00:00.000Z'),
+        publishedAt: new Date('2026-12-17T18:01:00.000Z'),
+        intervalInDays: 7,
+      },
+      false,
+    ],
+    [
+      'a repeating post went online this time',
+      {
+        releaseURL: 'https://p/1',
+        publishDate: new Date('2026-12-10T18:00:00.000Z'),
+        publishedAt: at('18:01'),
+        intervalInDays: 7,
+      },
+      true,
+    ],
+  ])('knows whether it is online when %s', async (_name, post, online) => {
+    const { service } = setup(post);
+    expect((await service.getFailedPosts('org-1', {}))[0].online).toBe(online);
+  });
+});
+
+describe('PostsRepository.getFailedPosts', () => {
+  it('knows when a post failed, not when it was edited', async () => {
+    const edited = new Date('2026-12-24T18:00:00.000Z');
+    const failed = new Date('2026-12-01T18:00:00.000Z');
+    const findMany = jest.fn().mockResolvedValue(
+      ['1', '2'].map((id) => ({
+        id,
+        updatedAt: edited,
+        error: 'Channel disabled',
+        integration: { name: 'Merak Mo', providerIdentifier: 'video' },
+      }))
+    );
+    const groupBy = jest
+      .fn()
+      .mockResolvedValue([{ postId: '1', _max: { createdAt: failed } }]);
+    const repository = new PostsRepository(
+      { model: { post: { findMany } } } as any,
+      ...(Array(4).fill({}) as [any, any, any, any]),
+      { model: { errors: { groupBy } } } as any,
+      {} as any
+    );
+
+    expect(await repository.getFailedPosts('org-1', {})).toMatchObject([
+      { id: '1', failedAt: failed },
+      // no error of it is stored
+      { id: '2', failedAt: edited },
+    ]);
+    expect(groupBy.mock.calls[0][0].where).toEqual({
+      organizationId: 'org-1',
+      postId: { in: ['1', '2'] },
+    });
+
+    findMany.mockResolvedValue([]);
+    expect(await repository.getFailedPosts('org-1', {})).toEqual([]);
+    expect(groupBy).toHaveBeenCalledTimes(1);
   });
 });
 

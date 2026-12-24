@@ -9,6 +9,7 @@ import {
   PostResponse,
   SocialProvider,
   VideoTexts,
+  ViewerCountry,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration } from '@prisma/client';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
@@ -131,6 +132,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
 
   editor = 'normal' as const;
   captionsLanguage = 'tr';
+  videoTextRules = { maxTitle: 100, chapters: { min: 3, seconds: 10 } };
   replyMaxLength = 10000;
   maxLength() {
     return 5000;
@@ -2050,6 +2052,48 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     } while (pageToken && videos.length < MAX_CHANNEL_VIDEOS);
 
     return videos.slice(0, MAX_CHANNEL_VIDEOS);
+  }
+
+  async viewerCountries(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerCountry[]> {
+    const end = dayjs().tz(YOUTUBE_TIMEZONE);
+    const query = new URLSearchParams({
+      ids: 'channel==MINE',
+      startDate: end.subtract(days, 'day').format('YYYY-MM-DD'),
+      endDate: end.format('YYYY-MM-DD'),
+      metrics: 'views,estimatedMinutesWatched,averageViewPercentage',
+      dimensions: 'country',
+      sort: '-views',
+    });
+    const { columnHeaders, rows } = await (
+      await this.fetch(
+        `https://youtubeanalytics.googleapis.com/v2/reports?${query}`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      )
+    ).json();
+    const columns = (columnHeaders || []).map((p: any) => p.name);
+    const value = (row: any[], name: string) => row[columns.indexOf(name)];
+
+    return (
+      (rows || [])
+        // the code of the views YouTube knows no country for
+        .filter((row: any[]) => value(row, 'country') !== 'ZZ')
+        .map((row: any[]) => ({
+          country: value(row, 'country'),
+          views: Number(value(row, 'views')) || 0,
+          minutesWatched: Number(value(row, 'estimatedMinutesWatched')) || 0,
+          averageWatched: +(
+            (Number(value(row, 'averageViewPercentage')) || 0) / 100
+          ).toFixed(4),
+        }))
+    );
+  }
+
+  videoUrlAt(videoId: string, second: number) {
+    return `https://www.youtube.com/watch?v=${videoId}&t=${second}s`;
   }
 
   async channelComments(

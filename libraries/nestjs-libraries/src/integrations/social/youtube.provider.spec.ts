@@ -2284,6 +2284,105 @@ describe('YoutubeProvider.channelVideos', () => {
   });
 });
 
+describe('YoutubeProvider.viewerCountries', () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.useRealTimers();
+  });
+
+  const mock = (body: object, status = 200) => {
+    const answer = jest.fn(
+      async (_url: any, _init?: any) =>
+        new Response(JSON.stringify(body), { status })
+    );
+    global.fetch = answer as any;
+    return answer;
+  };
+  const report = (rows: any[][]) => ({
+    columnHeaders: [
+      'country',
+      'views',
+      'estimatedMinutesWatched',
+      'averageViewPercentage',
+    ].map((name) => ({ name })),
+    rows,
+  });
+
+  it('asks YouTube Analytics for the days of California by country', async () => {
+    jest.useFakeTimers({
+      // the 24th in Istanbul and UTC, still the 23rd in California
+      now: new Date('2026-12-24T05:00:00.000Z'),
+      doNotFake: ['nextTick', 'setImmediate'],
+    });
+    const calls = mock(
+      report([
+        ['TR', 900, 700, 41.25],
+        // YouTube could not tell the country
+        ['ZZ', 50, 20, 30],
+        ['DE', 60, 90, 104],
+      ])
+    );
+
+    expect(
+      await new YoutubeProvider().viewerCountries('UC1', 'token', 90)
+    ).toEqual([
+      {
+        country: 'TR',
+        views: 900,
+        minutesWatched: 700,
+        averageWatched: 0.4125,
+      },
+      { country: 'DE', views: 60, minutesWatched: 90, averageWatched: 1.04 },
+    ]);
+
+    const [address, init] = calls.mock.calls[0];
+    const url = new URL(String(address));
+    expect(`${url.origin}${url.pathname}`).toBe(
+      'https://youtubeanalytics.googleapis.com/v2/reports'
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      ids: 'channel==MINE',
+      startDate: '2026-09-24',
+      endDate: '2026-12-23',
+      metrics: 'views,estimatedMinutesWatched,averageViewPercentage',
+      dimensions: 'country',
+      sort: '-views',
+    });
+    expect(init.headers).toEqual({ Authorization: 'Bearer token' });
+  });
+
+  it('has nothing for a channel nobody watched', async () => {
+    mock({ columnHeaders: [] });
+
+    expect(
+      await new YoutubeProvider().viewerCountries('UC1', 'token', 90)
+    ).toEqual([]);
+  });
+
+  it('says that a token is old and why YouTube refused', async () => {
+    mock({ error: { status: 'UNAUTHENTICATED' } }, 401);
+    await expect(
+      new YoutubeProvider().viewerCountries('UC1', 'token', 90)
+    ).rejects.toBeInstanceOf(RefreshToken);
+
+    mock(
+      { error: { message: 'Not enabled', status: 'PERMISSION_DENIED' } },
+      403
+    );
+    await expect(
+      new YoutubeProvider().viewerCountries('UC1', 'token', 90)
+    ).rejects.toBeInstanceOf(BadBody);
+  });
+
+  it('gives the address of a second of a video', () => {
+    expect(new YoutubeProvider().videoUrlAt('a-b_1', 95)).toBe(
+      'https://www.youtube.com/watch?v=a-b_1&t=95s'
+    );
+  });
+});
+
 describe('YoutubeProvider comments and languages', () => {
   const originalFetch = global.fetch;
 

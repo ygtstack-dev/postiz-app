@@ -15,6 +15,9 @@ import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integ
 import { MediaService } from '@gitroom/nestjs-libraries/database/prisma/media/media.service';
 import { MediaRepository } from '@gitroom/nestjs-libraries/database/prisma/media/media.repository';
 import { NotificationsRepository } from '@gitroom/nestjs-libraries/database/prisma/notifications/notifications.repository';
+import { ChatNotificationsRepository } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.repository';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
+import { ChatReportsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-reports.service';
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
 import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
 import { StripeService } from '@gitroom/nestjs-libraries/services/stripe.service';
@@ -83,6 +86,9 @@ import { AiTextsService } from '@gitroom/nestjs-libraries/chat/ai.texts.service'
     SubscriptionRepository,
     NotificationService,
     NotificationsRepository,
+    ChatNotificationsRepository,
+    ChatNotificationsService,
+    ChatReportsService,
     WebhooksRepository,
     WebhooksService,
     IntegrationService,

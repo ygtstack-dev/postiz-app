@@ -15,6 +15,7 @@ import {
   BadBody,
   RefreshToken,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { Integration } from '@prisma/client';
@@ -998,10 +999,8 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     // gives no way to ask whether that post was created, so never run the
     // create again - stop with an explicit warning instead.
     if (pendingData.attempting && pendingData.confirmed) {
-      throw new BadBody(
+      throw new Unconfirmed(
         this.identifier,
-        '{}',
-        '{}',
         'LinkedIn may have already published this post, please check your account before posting again to avoid duplicates'
       );
     }

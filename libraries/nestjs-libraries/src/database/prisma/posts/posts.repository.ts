@@ -1681,6 +1681,121 @@ export class PostsRepository {
     );
   }
 
+  // The posts planned in the range or up to two days before it, those can have
+  // gone out late, and the repeating ones that started before its end
+  async getPostsOfDays(orgId: string, from: Date, to: Date) {
+    const where = {
+      organizationId: orgId,
+      deletedAt: null as Date | null,
+      parentPostId: null as string | null,
+      integration: {
+        deletedAt: null as Date | null,
+      },
+    };
+    const select = {
+      id: true,
+      state: true,
+      publishDate: true,
+      publishedAt: true,
+      updatedAt: true,
+      intervalInDays: true,
+      integration: {
+        select: {
+          id: true,
+          name: true,
+          customName: true,
+          providerIdentifier: true,
+          disabled: true,
+        },
+      },
+    };
+
+    // two queries for the index, like getPosts
+    const [inRange, repeating] = await Promise.all([
+      this._post.model.post.findMany({
+        where: {
+          ...where,
+          publishDate: {
+            gte: dayjs.utc(from).subtract(2, 'day').toDate(),
+            lt: to,
+          },
+          intervalInDays: null,
+        },
+        select,
+      }),
+      this._post.model.post.findMany({
+        where: {
+          ...where,
+          publishDate: {
+            lt: to,
+          },
+          intervalInDays: {
+            not: null,
+          },
+        },
+        select,
+      }),
+    ]);
+
+    return [...inRange, ...repeating];
+  }
+
+  // The posts of the organization that ended in an error, with the stored one,
+  // what the calendar shows of it and when it came. Every edit of a post changes
+  // its own date.
+  async getFailedPosts(
+    orgId: string,
+    filter: { id?: { in: string[] }; updatedAt?: { gte: Date } }
+  ) {
+    const posts = await this._post.model.post.findMany({
+      where: {
+        ...filter,
+        organizationId: orgId,
+        state: 'ERROR',
+        deletedAt: null,
+        parentPostId: null,
+      },
+      orderBy: {
+        publishDate: 'asc',
+      },
+      select: {
+        id: true,
+        publishDate: true,
+        publishedAt: true,
+        updatedAt: true,
+        intervalInDays: true,
+        releaseId: true,
+        releaseURL: true,
+        error: true,
+        integration: {
+          select: {
+            name: true,
+            providerIdentifier: true,
+          },
+        },
+      },
+    });
+
+    const errors = posts.length
+      ? await this._errors.model.errors.groupBy({
+          by: ['postId'],
+          where: {
+            organizationId: orgId,
+            postId: { in: posts.map((p) => p.id) },
+          },
+          _max: { createdAt: true },
+        })
+      : [];
+
+    return posts.map(({ integration, ...post }) => ({
+      ...post,
+      reason: this.curatedError(post.error, integration),
+      failedAt:
+        errors.find((p) => p.postId === post.id)?._max.createdAt ||
+        post.updatedAt,
+    }));
+  }
+
   async getPostByForWebhookId(postId: string, integrationId: string) {
     const posts = await this._post.model.post.findMany({
       where: {

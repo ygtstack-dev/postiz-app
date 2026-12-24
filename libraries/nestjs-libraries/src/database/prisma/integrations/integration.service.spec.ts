@@ -453,6 +453,242 @@ describe('IntegrationService.channelVideos', () => {
   });
 });
 
+describe('IntegrationService.viewerCountries', () => {
+  const redis = ioRedis as unknown as { get: jest.Mock; set: jest.Mock };
+  const row = (country: string, views: number) => ({
+    country,
+    views,
+    minutesWatched: views * 2,
+    averageWatched: 0.4,
+  });
+
+  const setup = (
+    provider: Record<string, any>,
+    integration: Record<string, any> | null = {}
+  ) => {
+    const repository = {
+      getActiveIntegrationById: jest.fn().mockResolvedValue(
+        integration && {
+          id: 'channel-1',
+          internalId: 'UC1',
+          providerIdentifier: 'youtube',
+          token: 'stored',
+          tokenExpiration: dayjs().add(1, 'hour').toDate(),
+          disabled: false,
+          refreshNeeded: false,
+          inBetweenSteps: false,
+          ...integration,
+        }
+      ),
+    };
+    const refresh = {
+      refresh: jest.fn().mockResolvedValue({ accessToken: 'fresh' }),
+    };
+    const service = new IntegrationService(
+      repository as any,
+      {} as any,
+      { getSocialIntegration: jest.fn().mockReturnValue(provider) } as any,
+      {} as any,
+      refresh as any,
+      {} as any,
+      {} as any
+    );
+    return { service, repository, refresh };
+  };
+
+  beforeEach(() => {
+    redis.get.mockReset().mockResolvedValue(null);
+    redis.set.mockReset().mockResolvedValue('OK');
+  });
+
+  it('tells where the viewers of the last 90 days were, kept for 12 hours', async () => {
+    const rows = [row('TR', 600), row('DE', 300), row('AT', 100)];
+    const viewerCountries = jest.fn().mockResolvedValue(rows);
+    const { service, repository } = setup({
+      viewerCountries,
+      captionsLanguage: 'tr',
+    });
+
+    expect(await service.viewerCountries('org-1', 'channel-1')).toEqual({
+      days: 90,
+      countries: [
+        { ...rows[0], share: 0.6 },
+        { ...rows[1], share: 0.3 },
+        { ...rows[2], share: 0.1 },
+      ],
+      languages: [
+        { language: 'tr', countries: ['TR'], share: 0.6, own: true },
+        { language: 'de', countries: ['DE', 'AT'], share: 0.4, own: false },
+      ],
+    });
+    expect(repository.getActiveIntegrationById).toHaveBeenCalledWith(
+      'channel-1',
+      'org-1'
+    );
+    expect(viewerCountries).toHaveBeenCalledWith('UC1', 'stored', 90);
+    expect(redis.set).toHaveBeenCalledWith(
+      'integration:org-1:channel-1:countries:90',
+      JSON.stringify(rows),
+      'EX',
+      12 * 60 * 60
+    );
+  });
+
+  it('answers from what was kept', async () => {
+    redis.get.mockResolvedValue(JSON.stringify([row('TR', 5)]));
+    const viewerCountries = jest.fn();
+    const { service } = setup({ viewerCountries });
+
+    expect(await service.viewerCountries('org-1', 'channel-1')).toMatchObject({
+      countries: [{ country: 'TR', share: 1 }],
+    });
+    expect(viewerCountries).not.toHaveBeenCalled();
+  });
+
+  it('puts the languages of the most views first, the own one whatever its share', async () => {
+    const { service } = setup({
+      viewerCountries: jest.fn().mockResolvedValue([
+        row('US', 500),
+        row('DE', 480),
+        row('GB', 9),
+        // less than one percent is worth no translation
+        row('FR', 6),
+        row('TR', 5),
+      ]),
+      // the platforms write their languages in different ways
+      captionsLanguage: 'tr_TR',
+    });
+
+    const { languages } = await service.viewerCountries('org-1', 'channel-1');
+
+    expect(languages.map(({ language, own }) => [language, own])).toEqual([
+      ['en', false],
+      ['de', false],
+      ['tr', true],
+    ]);
+  });
+
+  it('has no share of nothing', async () => {
+    const { service } = setup({
+      viewerCountries: jest.fn().mockResolvedValue([row('TR', 0)]),
+    });
+
+    expect(await service.viewerCountries('org-1', 'channel-1')).toEqual({
+      days: 90,
+      countries: [],
+      languages: [],
+    });
+  });
+
+  it('refreshes a token the platform refused and asks once more', async () => {
+    const viewerCountries = jest
+      .fn()
+      .mockRejectedValueOnce(new RefreshToken('youtube', '{}', '{}'))
+      .mockResolvedValueOnce([row('TR', 1)]);
+    const { service, refresh } = setup({ viewerCountries });
+
+    await service.viewerCountries('org-1', 'channel-1');
+
+    expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    expect(viewerCountries).toHaveBeenLastCalledWith('UC1', 'fresh', 90);
+  });
+
+  it.each([
+    ['a channel of another organization', null, {}, 404, 'channel_not_found'],
+    ['a platform that can not tell', {}, {}, 400, 'unsupported_provider'],
+    [
+      'a refused request',
+      {},
+      {
+        viewerCountries: jest
+          .fn()
+          .mockRejectedValue(new BadBody('youtube', '{}', '{}', 'No')),
+      },
+      400,
+      'countries_refused',
+    ],
+  ])(
+    'says why there is nothing for %s',
+    async (_n, channel, provider, status, code) => {
+      const { service } = setup(provider, channel);
+
+      const err: any = await service
+        .viewerCountries('org-1', 'channel-1')
+        .catch((e) => e);
+
+      expect(err.getStatus()).toBe(status);
+      expect(err.getResponse()).toMatchObject({ code });
+      expect(redis.set).not.toHaveBeenCalled();
+    }
+  );
+});
+
+describe('IntegrationService.updateProviderSettings', () => {
+  const item = (title: string, type: string, value: any) => ({
+    title,
+    description: '',
+    type,
+    value,
+  });
+
+  const setup = (stored: string | null) => {
+    const repository = {
+      getIntegrationById: jest
+        .fn()
+        .mockResolvedValue({ additionalSettings: stored }),
+      updateProviderSettings: jest.fn(),
+    };
+    const service = new IntegrationService(
+      repository as any,
+      ...(Array(6).fill({}) as [any])
+    );
+    return { service, repository };
+  };
+
+  it('keeps the hidden settings as they are stored', async () => {
+    const { service, repository } = setup(
+      JSON.stringify([
+        item('Verified', 'checkbox', false),
+        item('Time', 'hidden', '22:30'),
+      ])
+    );
+
+    // a window that was open while the time was changed, and one that makes
+    // up a hidden setting
+    await service.updateProviderSettings(
+      'org-1',
+      'channel-1',
+      JSON.stringify([
+        item('Verified', 'checkbox', true),
+        item('Time', 'hidden', '09:00'),
+        item('Other', 'hidden', true),
+      ])
+    );
+
+    expect(repository.getIntegrationById).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1'
+    );
+    const [org, id, saved] = repository.updateProviderSettings.mock.calls[0];
+    expect([org, id]).toEqual(['org-1', 'channel-1']);
+    expect(JSON.parse(saved)).toEqual([
+      item('Verified', 'checkbox', true),
+      item('Time', 'hidden', '22:30'),
+    ]);
+  });
+
+  it('saves the settings of a channel without stored ones', async () => {
+    const { service, repository } = setup(null);
+    const settings = JSON.stringify([item('Verified', 'checkbox', true)]);
+    await service.updateProviderSettings('org-1', 'channel-1', settings);
+    expect(repository.updateProviderSettings).toHaveBeenCalledWith(
+      'org-1',
+      'channel-1',
+      settings
+    );
+  });
+});
+
 describe('IntegrationService.channelProblem', () => {
   const setup = (
     integration: Record<string, any> | null,
@@ -710,6 +946,20 @@ describe('IntegrationService comments and languages', () => {
     error.mockRestore();
   });
 
+  it('waits as long as the caller wants and fails the way they say', async () => {
+    jest.useFakeTimers();
+    const { service } = setup([]);
+    const late = new Error('late');
+    const failed = jest.fn();
+    service.inTime(new Promise(() => undefined), 15, late).catch(failed);
+
+    await jest.advanceTimersByTimeAsync(14_000);
+    expect(failed).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1_000);
+    expect(failed).toHaveBeenCalledWith(late);
+    jest.useRealTimers();
+  });
+
   it('answers a comment and keeps the answer in the list', async () => {
     const replyToComment = jest.fn().mockResolvedValue({ id: 'new' });
     const { service } = setup([channel('1')], { replyToComment });
@@ -840,6 +1090,58 @@ describe('IntegrationService comments and languages', () => {
     expect(
       await code(service.replyToComment('org-2', '1', 'a', 'Thanks!'))
     ).toMatchObject({ code: 'channel_not_found' });
+  });
+
+  it('sends a notification with the stored token, and a new one after a refusal', async () => {
+    const sendNotification = jest
+      .fn()
+      .mockRejectedValueOnce(new RefreshToken('full', '{}', '{}'))
+      .mockResolvedValue(undefined);
+    const { service } = setup([channel('1')], { sendNotification });
+
+    await service.sendNotification('org-1', '1', 'Merhaba');
+
+    expect(sendNotification.mock.calls).toEqual([
+      ['stored', 'Merhaba'],
+      ['fresh', 'Merhaba'],
+    ]);
+  });
+
+  it('does not send a notification again when nobody knows whether it is there', async () => {
+    const sendNotification = jest
+      .fn()
+      .mockRejectedValue(new UnknownOutcome('full', '{}'));
+    const { service } = setup([channel('1')], { sendNotification });
+
+    await expect(
+      service.sendNotification('org-1', '1', 'Merhaba')
+    ).rejects.toBeInstanceOf(UnknownOutcome);
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a notification to a channel that can not take it', async () => {
+    const sendNotification = jest.fn();
+    const { service } = setup(
+      [
+        channel('1'),
+        channel('2', { providerIdentifier: 'none' }),
+        channel('3', { disabled: true }),
+      ],
+      { sendNotification }
+    );
+    const send = (org: string, id: string) =>
+      code(service.sendNotification(org, id, 'Merhaba'));
+
+    expect(await send('org-2', '1')).toMatchObject({
+      code: 'channel_not_found',
+    });
+    expect(await send('org-1', '2')).toMatchObject({
+      code: 'unsupported_provider',
+    });
+    expect(await send('org-1', '3')).toMatchObject({
+      code: 'channel_unavailable',
+    });
+    expect(sendNotification).not.toHaveBeenCalled();
   });
 
   it('reads and adds the languages of a video', async () => {

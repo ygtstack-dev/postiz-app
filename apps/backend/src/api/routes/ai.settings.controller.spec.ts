@@ -13,6 +13,7 @@ import { PostsService } from '@gitroom/nestjs-libraries/database/prisma/posts/po
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { MastraService } from '@gitroom/nestjs-libraries/chat/mastra.service';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
 
 jest.mock(
   '@gitroom/nestjs-libraries/database/prisma/ai-settings/ai-settings.service',
@@ -41,6 +42,10 @@ jest.mock(
 jest.mock('@gitroom/nestjs-libraries/chat/mastra.service', () => ({
   MastraService: class {},
 }));
+jest.mock(
+  '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service',
+  () => ({ ChatNotificationsService: class {} })
+);
 jest.mock('@mastra/core/di', () => ({ RequestContext: Map }));
 
 const mockGetLocalAgents = jest.fn((_options: any) => ({ postiz: {} }));
@@ -91,6 +96,7 @@ describe('the assistant with the key of an organization', () => {
           PostsService,
           IntegrationService,
           WebhooksService,
+          ChatNotificationsService,
         ].map((provide) => ({ provide, useValue: {} })),
       ],
     }).compile();

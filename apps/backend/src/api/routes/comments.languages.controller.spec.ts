@@ -1,5 +1,6 @@
 import 'reflect-metadata';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { ValidationPipe } from '@nestjs/common';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { APP_GUARD } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { CommentsController } from '@gitroom/backend/api/routes/comments.controller';
@@ -52,7 +53,7 @@ jest.mock('@gitroom/nestjs-libraries/throttler/throttler.provider', () => ({
 }));
 
 describe('comments and languages', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
   let base: string;
   const channels = { comments: jest.fn(), replyToComment: jest.fn() };
   const posts = {
@@ -60,7 +61,13 @@ describe('comments and languages', () => {
     videoCaptions: jest.fn(),
     addVideoLanguage: jest.fn(),
   };
-  const texts = { translate: jest.fn(), draftReplies: jest.fn() };
+  const texts = {
+    translate: jest.fn(),
+    draftReplies: jest.fn(),
+    suggestTexts: jest.fn(),
+    collectSubjects: jest.fn(),
+    lastSubjects: jest.fn(),
+  };
 
   beforeEach(async () => {
     delete process.env.STRIPE_PUBLISHABLE_KEY;
@@ -84,7 +91,10 @@ describe('comments and languages', () => {
         ].map((provide) => ({ provide, useValue: {} })),
       ],
     }).compile();
-    app = moduleRef.createNestApplication({ logger: false });
+    app = moduleRef.createNestApplication<NestExpressApplication>({
+      logger: false,
+    });
+    app.useBodyParser('json', { limit: '1mb' });
     app.use((req: any, _res: any, next: () => void) => {
       req.org = {
         id: 'org-1',
@@ -164,6 +174,39 @@ describe('comments and languages', () => {
       })
     ).toBe(400);
     expect(texts.draftReplies).toHaveBeenCalledTimes(1);
+  });
+
+  it('collects and gives what the comments ask for', async () => {
+    expect(await call('GET', '/comments/subjects')).toBe(200);
+    expect(texts.lastSubjects).toHaveBeenCalledWith('org-1');
+    expect(texts.collectSubjects).not.toHaveBeenCalled();
+
+    expect(await call('POST', '/comments/subjects')).toBe(201);
+    expect(texts.collectSubjects).toHaveBeenCalledWith('org-1');
+  });
+
+  it('writes texts from the captions of a post', async () => {
+    const captions = {
+      integration: 'channel-1',
+      captions: '1\n00:00:01,000 --> 00:00:02,000\nMerhaba',
+      title: '',
+      description: '',
+    };
+    expect(await call('POST', '/posts/caption-texts', captions)).toBe(201);
+    expect(texts.suggestTexts).toHaveBeenCalledWith('org-1', captions);
+
+    for (const wrong of [
+      { integration: 5 },
+      { captions: 'no timings' },
+      { captions: `-->${'ğ'.repeat(60 * 1024)}` },
+      { title: 'a'.repeat(501) },
+      { description: 5 },
+    ]) {
+      expect(
+        await call('POST', '/posts/caption-texts', { ...captions, ...wrong })
+      ).toBe(400);
+    }
+    expect(texts.suggestTexts).toHaveBeenCalledTimes(1);
   });
 
   it('reads, translates and adds the languages of a video', async () => {

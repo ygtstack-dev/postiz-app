@@ -84,6 +84,7 @@ import { AddVideoLanguageDto } from '@gitroom/nestjs-libraries/dtos/posts/video.
 import { countLength } from '@gitroom/helpers/utils/count.length';
 import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
+import { ChatNotificationsService } from '@gitroom/nestjs-libraries/database/prisma/notifications/chat-notifications.service';
 import { WebhooksService } from '@gitroom/nestjs-libraries/database/prisma/webhooks/webhooks.service';
 import { createHash } from 'crypto';
 
@@ -115,7 +116,8 @@ export class PostsService {
     private _automationService: AutomationService,
     private _notificationService: NotificationService,
     private _webhooksService: WebhooksService,
-    private _organizationService: OrganizationService
+    private _organizationService: OrganizationService,
+    private _chatNotificationsService: ChatNotificationsService
   ) {}
 
   searchForMissingThreeHoursPosts() {
@@ -1647,6 +1649,7 @@ export class PostsService {
       problems: string[];
       key: string;
     })[] = [];
+    const warnings: Parameters<ChatNotificationsService['atRisk']>[0] = [];
 
     for (const post of posts) {
       try {
@@ -1680,6 +1683,13 @@ export class PostsService {
           continue;
         }
 
+        warnings.push({
+          id: post.id,
+          organizationId: post.organizationId,
+          publishDate: post.publishDate,
+          problems,
+        });
+
         // the same problem of the same date is told once
         const key = `post-at-risk:${post.id}:${createHash('sha256')
           .update(JSON.stringify([post.publishDate, problems]))
@@ -1695,6 +1705,9 @@ export class PostsService {
         );
       }
     }
+
+    // it knows itself what it told, a message that was refused goes out later
+    await this._chatNotificationsService.atRisk(warnings);
 
     // one notification for the posts of a channel with the same problem
     const grouped = Object.values(
@@ -2445,16 +2458,111 @@ export class PostsService {
   // when that fails for good the workflow stores a text. After the publish
   // nothing is tried again.
   async failedPost(id: string, err: any) {
-    const final =
+    return this.isFinal(err)
+      ? this._postRepository.getFailedPostForWebhook(id)
+      : null;
+  }
+
+  private isFinal(err: any) {
+    return (
       typeof err === 'string' ||
       ['bad_body', 'refresh_token'].includes(err?.cause?.type) ||
       !!err?.cause?.timeoutType ||
-      (!!err?.activityType &&
-        !['postSocial', 'postSocialPending', 'postComment'].includes(
-          err.activityType
-        ));
+      this.isAfterPublish(err)
+    );
+  }
 
-    return final ? this._postRepository.getFailedPostForWebhook(id) : null;
+  private isAfterPublish(err: any) {
+    return (
+      !!err?.activityType &&
+      !['postSocial', 'postSocialPending', 'postComment'].includes(
+        err.activityType
+      )
+    );
+  }
+
+  getPostsOfDays(orgId: string, from: Date, to: Date) {
+    return this._postRepository.getPostsOfDays(orgId, from, to);
+  }
+
+  // The posts whose publish ended in an error. An online one is on the
+  // platform, only something after the publish did not work.
+  async getFailedPosts(
+    orgId: string,
+    filter: Parameters<PostsRepository['getFailedPosts']>[1]
+  ) {
+    return (await this._postRepository.getFailedPosts(orgId, filter)).flatMap(
+      ({ id, publishDate, error, reason, failedAt, ...post }) => {
+        let err: any = error || '';
+        try {
+          err = JSON.parse(err);
+        } catch (e) {
+          // a text of the workflow
+        }
+        // The workflows up to 1.1.0 store nothing when their last try failed,
+        // those up to 1.0.5 try again after a timeout too. The next try has
+        // ended after an hour, but the one of a comment waits for its delay
+        // first, and this error stays on the post when it works.
+        const triedAgain =
+          !this.isFinal(err) ||
+          (!!err?.cause?.timeoutType && err.activityType === 'postSocial');
+        if (
+          triedAgain &&
+          (err?.activityType === 'postComment' ||
+            dayjs.utc().diff(failedAt, 'minute') < 60)
+        ) {
+          return [];
+        }
+
+        // a post that is planned again keeps the release of the time before
+        const interval = post.intervalInDays || 0;
+        const planned = dayjs.utc(publishDate);
+        const latest = !interval
+          ? planned
+          : planned.add(
+              Math.floor(
+                dayjs.utc(post.updatedAt).diff(planned, 'day') / interval
+              ) * interval,
+              'day'
+            );
+        const online =
+          !!(post.releaseId || post.releaseURL) &&
+          (!post.publishedAt || !latest.isAfter(post.publishedAt));
+
+        return [
+          {
+            id,
+            failedAt,
+            reason,
+            online,
+            code: this.failureCode(err),
+          },
+        ];
+      }
+    );
+  }
+
+  private failureCode(err: any) {
+    const { type, details } = err?.cause || {};
+    if (
+      err === 'Refresh channel needed' ||
+      (type === 'refresh_token' && !this.isAfterPublish(err))
+    ) {
+      return 'reconnect' as const;
+    }
+    if (err === 'Channel disabled') {
+      return 'disabled' as const;
+    }
+
+    // the platform may have it, only a refusal says that it does not
+    const unconfirmed =
+      typeof err === 'string'
+        ? [
+            'Could not confirm the post status',
+            'Could not publish after several attempts',
+          ].includes(err)
+        : type !== 'bad_body' || details?.[0]?.unconfirmed;
+    return unconfirmed ? ('unconfirmed' as const) : undefined;
   }
 
   async changePostStatus(

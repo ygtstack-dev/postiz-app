@@ -55,6 +55,7 @@ describe('InfiniteWorkflowRegister', () => {
   it.each([
     ['upcomingPostsWorkflow', 'upcoming-posts-workflow'],
     ['postMetricsWorkflow', 'post-metrics-workflow'],
+    ['chatNotificationsWorkflow', 'chat-notifications-workflow'],
   ])('starts %s even when another one could not start', async (type, id) => {
     const start = jest.fn(async (started: string) => {
       if (started !== type) {

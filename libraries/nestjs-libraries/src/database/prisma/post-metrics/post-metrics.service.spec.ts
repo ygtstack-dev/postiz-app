@@ -46,6 +46,7 @@ describe('PostMetricsService', () => {
       channel?: Record<string, any> | null;
       analytics?: jest.Mock;
       late?: jest.Mock;
+      captions?: jest.Mock;
     } = {}
   ) => {
     const posts = (options.posts || []).map((post, index) => ({
@@ -57,6 +58,8 @@ describe('PostMetricsService', () => {
       releaseURL: 'https://platform/1',
       publishedAt: null as Date | null,
       batchId: null as string | null,
+      deletedAt: null as Date | null,
+      releaseId: `video-${index}`,
       settings: '{}',
       integration: { id: 'channel-1', providerIdentifier: 'plain' },
       ...post,
@@ -116,6 +119,17 @@ describe('PostMetricsService', () => {
           .map(({ id, settings }: any) => ({ id, settings }))
       ),
       getOrganizations: jest.fn(async () => ['org-1']),
+      getChannelsSince: jest.fn(
+        async (_org: string, ages: number[], since: Date) => {
+          const found = new Map<string, any>();
+          rows
+            .filter((row) => ages.includes(row.hours) && row.createdAt >= since)
+            .forEach(({ integrationId = 'channel-1', hours }) =>
+              found.set(`${integrationId}-${hours}`, { integrationId, hours })
+            );
+          return [...found.values()];
+        }
+      ),
     };
     const delayedPostAnalytics = options.late || jest.fn();
     const inAppNotification = jest.fn().mockResolvedValue(undefined);
@@ -131,10 +145,20 @@ describe('PostMetricsService', () => {
         .mockResolvedValue([
           { key: 'views', label: 'Views', total: '120', data: [] },
         ]);
+    const videoCaptions = options.captions || jest.fn().mockResolvedValue('');
+    const inTime = jest.fn((read: Promise<unknown>) => read);
     const service = new PostMetricsService(
       repository as any,
-      { checkPostAnalytics, delayedPostAnalytics } as any,
       {
+        checkPostAnalytics,
+        delayedPostAnalytics,
+        getPostById: jest.fn(async (id: string, org: string) =>
+          org === 'org-1' ? posts.find((post: any) => post.id === id) : null
+        ),
+      } as any,
+      {
+        videoCaptions,
+        inTime,
         getIntegrationById: jest.fn(async (org: string) =>
           org === 'org-1' && options.channel !== null
             ? { id: 'channel-1', ...options.channel }
@@ -144,7 +168,14 @@ describe('PostMetricsService', () => {
       {
         getSocialIntegration: (identifier: string) =>
           identifier === 'late'
-            ? { delayedAnalyticsHours: 96, delayedPostAnalytics: jest.fn() }
+            ? {
+                delayedAnalyticsHours: 96,
+                delayedPostAnalytics: jest.fn(),
+                captionsLanguage: 'tr',
+                videoCaptions: jest.fn(),
+                videoUrlAt: (id: string, second: number) =>
+                  `https://platform/${id}?t=${second}`,
+              }
             : {},
       } as any,
       { inAppNotification } as any,
@@ -158,6 +189,8 @@ describe('PostMetricsService', () => {
       delayedPostAnalytics,
       inAppNotification,
       weekComment,
+      videoCaptions,
+      inTime,
     };
   };
 
@@ -486,6 +519,508 @@ describe('PostMetricsService', () => {
       await expect(
         service.compare('org-2', 'channel-1', 24)
       ).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  describe('moments', () => {
+    const integration = { id: 'channel-1', providerIdentifier: 'late' };
+
+    // the audience along a video at its 100 points: what is lost right after
+    // some of them, and at every other point
+    const curve = (losses: Record<number, number> = {}, everywhere = 0) => {
+      let value = 1;
+      return Array.from({ length: 100 }, (_, index) => {
+        value -= losses[index] ?? (index ? everywhere : 0);
+        return { position: (index + 1) / 100, value: +value.toFixed(3) };
+      });
+    };
+    const retention = (
+      postId: string,
+      points: { position: number; value: number }[],
+      seconds = 600,
+      hours = 24
+    ): Row => ({
+      ...row(postId, 100, hours),
+      metrics: JSON.stringify([
+        { key: 'views', label: 'Views', value: 100 },
+        {
+          key: 'audience_retention',
+          label: 'Audience Retention',
+          value: 0.5,
+          ratio: true,
+          seconds,
+          curve: points,
+        },
+      ]),
+    });
+    // the post that is looked at and three others that show what is usual
+    const channel = (
+      points: ReturnType<typeof curve>,
+      {
+        seconds = 600,
+        usual = [curve(), curve(), curve()],
+        settings = {},
+        captions,
+      }: {
+        seconds?: number;
+        usual?: ReturnType<typeof curve>[];
+        settings?: object;
+        captions?: jest.Mock;
+      } = {}
+    ) =>
+      setup({
+        posts: [points, ...usual].map((_, index) => ({
+          publishDate: hoursAgo(200 + index),
+          integration,
+          ...(index ? {} : { settings: JSON.stringify(settings) }),
+        })),
+        rows: [points, ...usual].map((p, index) =>
+          retention(`post-${index}`, p, index ? 600 : seconds)
+        ),
+        captions,
+      });
+    const times = (moments: { from: number; to: number }[]) =>
+      moments.map(({ from, to }) => [from, to]);
+
+    it('tells when more viewers left than usual, and what was said', async () => {
+      const { service } = channel(curve({ 20: 0.05, 60: 0.18 }), {
+        usual: [curve({ 60: 0.06 }), curve({ 60: 0.02 }), curve({ 60: 0.08 })],
+        settings: {
+          captions_language: 'tr',
+          captions: [
+            '1\n00:00:01,000 --> 00:00:03,000\nMerhaba',
+            '2\n00:05:58,000 --> 00:06:01,000\n<i>Şimdi</i>',
+            '3\n00:06:02,000 --> 00:06:05,000\nreklam\narası',
+            '4\n00:06:06,000 --> 00:06:09,000\nDevam',
+          ].join('\n\n'),
+        },
+      });
+
+      expect(await service.moments('org-1', 'post-0')).toEqual({
+        missing: null,
+        hours: 24,
+        captions: 'found',
+        moments: [
+          {
+            from: 120,
+            to: 126,
+            lost: 0.05,
+            usual: 0,
+            text: '',
+            url: 'https://platform/video-0?t=120',
+          },
+          {
+            from: 360,
+            to: 366,
+            lost: 0.18,
+            usual: 0.06,
+            text: 'Şimdi reklam arası',
+            url: 'https://platform/video-0?t=360',
+          },
+        ],
+      });
+    });
+
+    it('takes a loss below three of a hundred viewers for noise', async () => {
+      const { service } = channel(curve({ 30: 0.029, 50: 0.03 }));
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(times(moments)).toEqual([[300, 306]]);
+    });
+
+    it('shows no loss that is usual, at the start neither', async () => {
+      const start = { 1: 0.2, 2: 0.1, 40: 0.1 };
+      const { service } = channel(curve({ ...start, 2: 0.15 }), {
+        usual: [curve(start), curve(start), curve(start)],
+      });
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([
+        { from: 12, to: 18, lost: 0.15, usual: 0.1 },
+      ]);
+    });
+
+    it.each([
+      // a quarter of a minute is more than 5 percent of a minute
+      [60, { 10: 0.2, 40: 0.1 }, [22.2]],
+      // and less than those of ten minutes
+      [600, { 4: 0.2, 40: 0.1 }, [240]],
+      [600, { 5: 0.2, 40: 0.1 }, [30, 240]],
+    ])(
+      'leaves the start of a video of %s seconds out when nobody knows what is usual',
+      async (seconds, losses, starts) => {
+        const { service } = channel(curve(losses), {
+          seconds,
+          usual: [curve(), curve()],
+        });
+
+        const { moments } = await service.moments('org-1', 'post-0');
+
+        expect(moments.map(({ from }) => from)).toEqual(starts);
+        expect(moments.every(({ usual }) => usual === null)).toBe(true);
+      }
+    );
+
+    it('makes one moment of losses that touch', async () => {
+      const { service } = channel(
+        curve({ 30: 0.05, 31: 0.1, 32: 0.04, 34: 0.05 }),
+        { usual: [curve({ 31: 0.02 }), curve({ 31: 0.02 }), curve()] }
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([
+        { from: 180, to: 198, lost: 0.19, usual: 0.02 },
+        { from: 204, to: 210, lost: 0.05, usual: 0 },
+      ]);
+    });
+
+    it('finds a loss that is spread over a few stretches', async () => {
+      const { service } = channel(
+        curve({ 20: 0.015, 50: 0.02, 51: 0.015, 70: 0.012 })
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([{ from: 300, to: 312, lost: 0.035 }]);
+    });
+
+    it('leaves the credits out when nobody knows what is usual', async () => {
+      const lost = curve({ 60: 0.05, 97: 0.3 });
+      const { service } = channel(lost, { usual: [curve(), curve()] });
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(times(moments)).toEqual([[360, 366]]);
+      expect(
+        times((await channel(lost).service.moments('org-1', 'post-0')).moments)
+      ).toEqual([
+        [360, 366],
+        [582, 588],
+      ]);
+    });
+
+    it('takes no even decline for a moment when nobody knows what is usual', async () => {
+      const { service } = channel(curve({ 60: 0.05 }, 0.01), {
+        usual: [curve(), curve()],
+      });
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(times(moments)).toEqual([[360, 366]]);
+    });
+
+    it('takes no natural decline for a moment when nobody knows what is usual', async () => {
+      const natural = curve().map(({ position }, index) => ({
+        position,
+        value: +(0.3 + 0.7 * Math.exp(-index / 15)).toFixed(3),
+      }));
+      const { service } = channel(natural, { usual: [curve(), curve()] });
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toEqual([]);
+    });
+
+    it('tells the exact time of a loss where viewers leave all around it', async () => {
+      const around = Array.from({ length: 21 }, (_, index) => [
+        40 + index,
+        0.015,
+      ]);
+      const { service } = channel(
+        curve({ ...Object.fromEntries(around), 50: 0.1 })
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([
+        { from: 300, to: 306, lost: 0.1, usual: 0 },
+      ]);
+    });
+
+    it('takes the end of a part that is watched again for no loss', async () => {
+      const { service } = channel(
+        curve({ 20: -0.1, 21: -0.1, 23: 0.2, 60: -0.2, 62: 0.3 })
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([
+        { from: 372, to: 378, lost: 0.1, usual: 0 },
+      ]);
+    });
+
+    it('takes the end of a long part that is watched again for no loss', async () => {
+      const { service } = channel(
+        curve({
+          ...{ 20: -0.2, 26: 0.2 },
+          // slowly up and down again
+          ...{ 50: -0.04, 51: -0.04, 52: -0.04, 58: 0.04, 59: 0.04, 60: 0.04 },
+        })
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toEqual([]);
+    });
+
+    it('forgets a part that viewers jump over before the next loss', async () => {
+      const { service } = channel(curve({ 20: 0.15, 22: -0.15, 60: 0.1 }));
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toMatchObject([
+        { from: 120, lost: 0.15 },
+        { from: 360, lost: 0.1 },
+      ]);
+    });
+
+    it('shows the five biggest in the order of the video', async () => {
+      const { service } = channel(
+        curve({ 10: 0.05, 20: 0.09, 30: 0.04, 40: 0.08, 50: 0.06, 60: 0.07 })
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments.map(({ from }) => from)).toEqual([60, 120, 240, 300, 360]);
+    });
+
+    it('takes no rise for a loss, whatever is usual', async () => {
+      const rising = curve({ 30: -0.02 });
+      const { service } = channel(rising, {
+        usual: [curve({ 30: -0.2 }), curve({ 30: -0.2 }), curve({ 30: -0.2 })],
+      });
+
+      expect(await service.moments('org-1', 'post-0')).toMatchObject({
+        missing: null,
+        captions: null,
+        moments: [],
+      });
+    });
+
+    it('finds a loss that the close points of a short video spread', async () => {
+      const { service } = channel(
+        curve({ 41: 0.015, 42: 0.015, 43: 0.015, 44: 0.015 }),
+        { seconds: 60 }
+      );
+
+      const { moments } = await service.moments('org-1', 'post-0');
+
+      expect(moments).toHaveLength(1);
+      expect(moments[0]).toMatchObject({ from: 24.6, to: 27, lost: 0.06 });
+    });
+
+    it('reads the newest age and compares it with the same one', async () => {
+      const { service } = setup({
+        posts: [0, 1, 2, 3].map((index) => ({
+          publishDate: hoursAgo(200 + index),
+          integration,
+        })),
+        rows: [
+          retention('post-0', curve({ 20: 0.3 }), 600, 24),
+          retention('post-0', curve({ 50: 0.1 }), 600, 72),
+          // still without what the platform is late with
+          { ...row('post-0', 100, 168), completedAt: null },
+          ...[1, 2, 3].flatMap((index) => [
+            retention(`post-${index}`, curve({ 50: 0.09 }), 600, 24),
+            retention(`post-${index}`, curve({ 50: 0.04 }), 600, 72),
+          ]),
+        ],
+      });
+
+      const result = await service.moments('org-1', 'post-0');
+
+      expect(result.hours).toBe(72);
+      expect(result.moments).toMatchObject([
+        { from: 300, lost: 0.1, usual: 0.04 },
+      ]);
+    });
+
+    it.each([
+      ['the numbers of an age are still to come', 100, [[24, null]], 'waiting'],
+      ['the first age with a curve is still to come', 8, [[6, now]], 'waiting'],
+      ['only a later age is left', 100, [], 'waiting'],
+      [
+        'the platform had none',
+        200,
+        [
+          [24, now],
+          [72, now],
+        ],
+        'no_curve',
+      ],
+      ['no age is left', 900, [], 'no_curve'],
+    ])('says why there is no curve: %s', async (_name, age, ages, missing) => {
+      const { service, videoCaptions } = setup({
+        posts: [{ publishDate: hoursAgo(age), integration }],
+        rows: (ages as [number, Date | null][]).map(([hours, completedAt]) => ({
+          ...row('post-0', 100, hours),
+          completedAt,
+        })),
+      });
+
+      expect(await service.moments('org-1', 'post-0')).toEqual({
+        missing,
+        hours: null,
+        captions: null,
+        moments: [],
+      });
+      expect(videoCaptions).not.toHaveBeenCalled();
+    });
+
+    it('says when the platform never has a curve', async () => {
+      const { service } = setup({ posts: [{ publishDate: hoursAgo(30) }] });
+
+      expect(await service.moments('org-1', 'post-0')).toMatchObject({
+        missing: 'not_supported',
+        moments: [],
+      });
+    });
+
+    it.each([
+      ['another organization', 'org-2', null],
+      ['a deleted post', 'org-1', now],
+    ])('finds nothing of %s', async (_name, org, deletedAt) => {
+      const { service } = setup({
+        posts: [{ publishDate: hoursAgo(30), integration, deletedAt }],
+      });
+
+      await expect(service.moments(org, 'post-0')).rejects.toMatchObject({
+        status: 404,
+      });
+    });
+
+    describe('with captions', () => {
+      const srt = (text: string) =>
+        `1\n00:05:00,000 --> 00:05:05,000\n${text}\n`;
+      const lost = curve({ 50: 0.1 });
+
+      it.each([
+        [{}, 'tr'],
+        [{ captions_language: 'en' }, 'en'],
+      ])(
+        'asks the platform once a day for those of a post with %j',
+        async (settings, language) => {
+          const { service, videoCaptions } = channel(lost, {
+            settings,
+            captions: jest.fn().mockResolvedValue(srt('Merhaba')),
+          });
+
+          for (let look = 0; look < 2; look++) {
+            expect(await service.moments('org-1', 'post-0')).toMatchObject({
+              captions: 'found',
+              moments: [{ text: 'Merhaba' }],
+            });
+          }
+          expect(videoCaptions).toHaveBeenCalledTimes(1);
+          expect(videoCaptions).toHaveBeenCalledWith(
+            'org-1',
+            'channel-1',
+            'video-0',
+            language
+          );
+
+          jest.setSystemTime(hoursAgo(-24));
+          await service.moments('org-1', 'post-0');
+          expect(videoCaptions).toHaveBeenCalledTimes(2);
+        }
+      );
+
+      it('remembers for an hour that the platform refused them', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { service, videoCaptions } = channel(lost, {
+          captions: jest
+            .fn()
+            .mockRejectedValue(
+              new HttpException({ code: 'captions_refused' }, 400)
+            ),
+        });
+
+        for (let look = 0; look < 2; look++) {
+          expect(await service.moments('org-1', 'post-0')).toMatchObject({
+            captions: 'failed',
+            moments: [{ from: 300, text: '' }],
+          });
+        }
+        expect(videoCaptions).toHaveBeenCalledTimes(1);
+
+        jest.setSystemTime(hoursAgo(-1));
+        await service.moments('org-1', 'post-0');
+        expect(videoCaptions).toHaveBeenCalledTimes(2);
+      });
+
+      it('remembers for an hour that a video has none', async () => {
+        const { service, videoCaptions } = channel(lost);
+
+        for (let look = 0; look < 2; look++) {
+          expect(await service.moments('org-1', 'post-0')).toMatchObject({
+            captions: 'none',
+            moments: [{ from: 300, text: '' }],
+          });
+        }
+        expect(videoCaptions).toHaveBeenCalledTimes(1);
+
+        // they can be added at any time
+        jest.setSystemTime(hoursAgo(-1));
+        await service.moments('org-1', 'post-0');
+        expect(videoCaptions).toHaveBeenCalledTimes(2);
+      });
+
+      it('shows the moments when they can not be read, and asks again', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { service, videoCaptions } = channel(lost, {
+          captions: jest
+            .fn()
+            .mockRejectedValueOnce(new Error('away'))
+            .mockResolvedValue(srt('Merhaba')),
+        });
+
+        expect(await service.moments('org-1', 'post-0')).toMatchObject({
+          captions: 'failed',
+          moments: [{ from: 300, text: '' }],
+        });
+        expect(await service.moments('org-1', 'post-0')).toMatchObject({
+          captions: 'found',
+        });
+        expect(videoCaptions).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not wait for a platform that is too slow, and keeps what comes later', async () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { service, videoCaptions, inTime } = channel(lost, {
+          captions: jest.fn().mockResolvedValue(srt('Merhaba')),
+        });
+        inTime.mockRejectedValueOnce(new Error('The platform is too slow'));
+
+        expect(await service.moments('org-1', 'post-0')).toMatchObject({
+          captions: 'failed',
+          moments: [{ from: 300 }],
+        });
+        expect(await service.moments('org-1', 'post-0')).toMatchObject({
+          captions: 'found',
+        });
+        expect(videoCaptions).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not ask the platform without a moment to explain', async () => {
+        const { service, videoCaptions } = channel(curve());
+
+        await service.moments('org-1', 'post-0');
+
+        expect(videoCaptions).not.toHaveBeenCalled();
+      });
+
+      it('cuts a long text without cutting a letter', async () => {
+        const { service } = channel(lost, {
+          settings: { captions: srt('😀'.repeat(300)) },
+        });
+
+        const { moments } = await service.moments('org-1', 'post-0');
+
+        expect(moments[0].text).toBe(`${'😀'.repeat(200)}…`);
+      });
     });
   });
 
@@ -1080,6 +1615,124 @@ describe('PostMetricsService', () => {
       expect(
         await service.bestTimes('org-1', 'channel-1', 'UTC')
       ).toMatchObject({ posts: 1, median: 70 });
+    });
+  });
+
+  describe('newAgainstUsual', () => {
+    const day = (days: number) => hoursAgo(days * 24);
+    const episodes = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        publishDate: day(index + 1),
+      }));
+    const at = (id: string, views: number, createdAt: Date) => ({
+      ...row(id, views, 6),
+      createdAt,
+    });
+
+    it('puts new numbers next to the median of the earlier posts', async () => {
+      const { service } = setup({
+        posts: [{ publishDate: hoursAgo(6.5) }, ...episodes(5)],
+        rows: [
+          at('post-0', 900, now),
+          ...[100, 300, 200, 500, 400].map((views, index) =>
+            at(`post-${index + 1}`, views, day(index + 0.5))
+          ),
+        ],
+      });
+
+      expect(
+        await service.newAgainstUsual('org-1', [6, 24], hoursAgo(6))
+      ).toEqual([
+        {
+          id: 'post-0',
+          integrationId: 'channel-1',
+          hours: 6,
+          publishedAt: hoursAgo(6.5),
+          views: 900,
+          usual: 300,
+          earlier: 5,
+        },
+      ]);
+    });
+
+    it('counts neither the same post, a later one nor an earlier publication', async () => {
+      const { service } = setup({
+        posts: [
+          { publishDate: hoursAgo(9) },
+          { publishDate: hoursAgo(8) },
+          { publishDate: day(2) },
+          // published again since its numbers were kept
+          { publishDate: day(4), publishedAt: day(1) },
+        ],
+        rows: [
+          at('post-0', 10, hoursAgo(3)),
+          at('post-1', 20, hoursAgo(2)),
+          at('post-2', 30, day(1.5)),
+          at('post-3', 40, day(3.5)),
+        ],
+      });
+
+      const found = await service.newAgainstUsual('org-1', [6], hoursAgo(6));
+
+      expect(
+        found.map(({ id, usual, earlier }) => [id, usual, earlier])
+      ).toEqual([
+        ['post-0', 30, 1],
+        ['post-1', 20, 2],
+      ]);
+    });
+
+    it('leaves out posts without views and goes on when a channel fails', async () => {
+      const error = jest.spyOn(console, 'error').mockImplementation();
+      const { service, repository } = setup({
+        posts: [{ publishDate: hoursAgo(7) }],
+        rows: [
+          {
+            ...at('post-0', 0, now),
+            metrics: JSON.stringify([{ label: 'Likes', value: 4 }]),
+          },
+        ],
+      });
+      repository.getChannelsSince.mockResolvedValue([
+        { integrationId: 'broken', hours: 6 },
+        { integrationId: 'channel-1', hours: 6 },
+      ]);
+      repository.getChannelRows.mockRejectedValueOnce(new Error('database'));
+
+      expect(await service.newAgainstUsual('org-1', [6], hoursAgo(6))).toEqual(
+        []
+      );
+      expect(repository.getChannelRows).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('viewsNow', () => {
+    it('asks like the kept numbers do, quietly', async () => {
+      const { service, checkPostAnalytics } = setup({});
+
+      expect(await service.viewsNow('org-1', 'post-0')).toBe(120);
+      expect(checkPostAnalytics).toHaveBeenCalledWith(
+        'org-1',
+        'post-0',
+        30,
+        false,
+        true
+      );
+    });
+
+    it.each([
+      ['a platform without views', [{ label: 'Likes', total: '4', data: [] }]],
+      ['a post the platform does not know', { missing: true }],
+      [
+        'views the platform is days behind with',
+        [{ key: 'views', label: 'Views', total: '1', data: [], delayed: true }],
+      ],
+    ])('has no number for %s', async (_name, analytics) => {
+      const { service } = setup({
+        analytics: jest.fn().mockResolvedValue(analytics),
+      });
+      expect(await service.viewsNow('org-1', 'post-0')).toBeNull();
     });
   });
 });

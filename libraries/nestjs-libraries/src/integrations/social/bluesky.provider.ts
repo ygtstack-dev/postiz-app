@@ -12,6 +12,7 @@ import {
   BadBody,
   RefreshToken,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import {
@@ -510,10 +511,8 @@ export class BlueskyProvider extends SocialAbstract implements SocialProvider {
     // A confirmed create attempt died without reporting its result: never run
     // the create again - stop with an explicit warning instead.
     if (pendingData.attempting && pendingData.confirmed) {
-      throw new BadBody(
+      throw new Unconfirmed(
         'bluesky',
-        JSON.stringify({}),
-        {} as any,
         'Bluesky may have already published this post, please check your account before posting again to avoid duplicates'
       );
     }

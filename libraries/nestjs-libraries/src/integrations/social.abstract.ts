@@ -168,6 +168,15 @@ export class BadBody extends ApplicationFailure {
   }
 }
 
+// The platform may show the post already and cannot be asked. The publish ends
+// like after a refusal, the mark in the stored error tells the two apart
+export class Unconfirmed extends BadBody {
+  constructor(identifier: string, message: string, json = '{}') {
+    super(identifier, json, '{}', message);
+    Object.assign(this.details![0] as object, { unconfirmed: true });
+  }
+}
+
 // what the platform wrote about a refusal, else the text of the provider
 export const refusalMessage = (err: BadBody) => {
   try {
@@ -501,7 +510,11 @@ export abstract class SocialAbstract {
 
   // Resolves the total byte size of the media without loading it into memory:
   // a HEAD request for remote URLs, statSync for local files.
-  protected async mediaSize(path: string, identifier = ''): Promise<number> {
+  protected async mediaSize(
+    path: string,
+    identifier = '',
+    signal?: AbortSignal
+  ): Promise<number> {
     if (path.indexOf('http') === 0) {
       // the media path is user-influenced, keep the SSRF-safe dispatcher that
       // this.fetch applies to every other outbound request. identity encoding
@@ -511,6 +524,7 @@ export abstract class SocialAbstract {
       const head = await fetch(path, {
         method: 'HEAD',
         headers: { 'accept-encoding': 'identity' },
+        signal,
         dispatcher: getSsrfSafeDispatcher(),
       } as any);
       const length = Number(head.headers.get('content-length'));
@@ -652,7 +666,8 @@ export abstract class SocialAbstract {
   // outbound request - never fetch these with plain axios/fetch.
   protected async mediaStream(
     path: string,
-    identifier = ''
+    identifier = '',
+    signal?: AbortSignal
   ): Promise<Readable> {
     if (path.indexOf('http') !== 0) {
       return createReadStream(this.localMediaPath(path, identifier));
@@ -662,6 +677,7 @@ export abstract class SocialAbstract {
     // reported - a decompressed body would overflow any declared length.
     const response = await fetch(path, {
       headers: { 'accept-encoding': 'identity' },
+      signal,
       dispatcher: getSsrfSafeDispatcher(),
     } as any);
 

@@ -22,7 +22,10 @@ import {
 import { BotPicture } from '@gitroom/frontend/components/launches/bot.picture';
 import { CustomerModal } from '@gitroom/frontend/components/launches/customer.modal';
 import { Integration } from '@prisma/client';
-import { SettingsModal } from '@gitroom/frontend/components/launches/settings.modal';
+import {
+  SettingsModal,
+  visibleSettings,
+} from '@gitroom/frontend/components/launches/settings.modal';
 import { CustomVariables } from '@gitroom/frontend/components/launches/add.provider.component';
 import { useRouter } from 'next/navigation';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
@@ -566,7 +569,7 @@ export const Menu: FC<{
               </div>
             </div>
           )}
-          {findIntegration?.additionalSettings !== '[]' && (
+          {!!visibleSettings(findIntegration?.additionalSettings).length && (
             <div
               className="flex gap-[12px] items-center py-[8px] px-[10px]"
               onClick={additionalSettings}

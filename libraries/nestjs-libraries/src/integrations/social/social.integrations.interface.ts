@@ -92,6 +92,12 @@ export interface IAuthenticator {
     accessToken: string,
     days: number
   ): Promise<ChannelVideo[]>; // The videos the channel published in the last `days`, newest first, whoever published them; read only
+  viewerCountries?(
+    id: string,
+    accessToken: string,
+    days: number
+  ): Promise<ViewerCountry[]>; // Where the viewers of the channel were in the last `days`, most views first, without the views whose country is not known; read only
+  videoUrlAt?(videoId: string, second: number): string; // The address of a published video that starts at a whole second of it
   channelComments?(
     id: string,
     accessToken: string,
@@ -102,6 +108,7 @@ export interface IAuthenticator {
     commentId: string,
     message: string
   ): Promise<{ id: string }>; // A public reply of the channel under a comment of channelComments, sent once (fetchOnce)
+  sendNotification?(accessToken: string, text: string): Promise<void>; // A short plain text to the chat of the channel, for its own people. Sent once: throws UnknownOutcome when the platform may have it, any other error when it surely does not
   videoTexts?(accessToken: string, videoId: string): Promise<VideoTexts>; // The title and the description a published video has now
   videoCaptions?(
     accessToken: string,
@@ -154,6 +161,13 @@ export interface ChannelVideo {
   like_count: number | null;
   comment_count: number | null;
   share_count: number | null;
+}
+
+export interface ViewerCountry {
+  country: string; // ISO 3166-1 alpha-2
+  views: number;
+  minutesWatched: number;
+  averageWatched: number; // Of a video, 0-1
 }
 
 export interface AnalyticsBreakdown {
@@ -328,6 +342,13 @@ export interface SocialProvider
   // Language first offered when captions are added to a published video, in
   // the format the platform takes for uploadCaptions
   captionsLanguage?: string;
+  // What the platform takes for texts written from the captions of a video:
+  // the characters of a title, and the chapters it reads from the description.
+  // The first of them starts at 0, `seconds` is the shortest one
+  videoTextRules?: {
+    maxTitle: number;
+    chapters: { min: number; seconds: number };
+  };
   // The longest text the platform takes for replyToComment
   replyMaxLength?: number;
   refreshErrorMessage?(err: any): string | undefined;

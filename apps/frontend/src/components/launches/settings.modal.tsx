@@ -28,6 +28,13 @@ export const Element: FC<{
     </div>
   );
 };
+
+// the hidden ones belong to another screen, the server keeps them
+export const visibleSettings = (additionalSettings?: string) =>
+  JSON.parse(additionalSettings || '[]').filter(
+    (setting: { type: string }) => setting.type !== 'hidden'
+  );
+
 export const SettingsModal: FC<{
   integration: Integration & {
     customer?: {
@@ -42,7 +49,7 @@ export const SettingsModal: FC<{
   const { onClose, integration } = props;
   const modal = useModals();
   const [values, setValues] = useState(
-    JSON.parse(integration?.additionalSettings || '[]')
+    visibleSettings(integration?.additionalSettings)
   );
   const changeValue = useCallback(
     (index: number) => (value: any) => {

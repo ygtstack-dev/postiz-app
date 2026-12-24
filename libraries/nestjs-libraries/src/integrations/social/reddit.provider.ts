@@ -15,6 +15,7 @@ import {
   Disconnect,
   RefreshToken,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { lookup } from 'mime-types';
@@ -678,10 +679,8 @@ export class RedditProvider extends SocialAbstract implements SocialProvider {
       // timing the activity out (which retries and re-submits) is far worse
       // than failing here - the old websocket wait could hang forever.
       if (Date.now() - started > 8 * 60 * 1000) {
-        throw new BadBody(
+        throw new Unconfirmed(
           this.identifier,
-          '{}',
-          Buffer.from('{}'),
           'Reddit took too long to answer, please check your account before posting again'
         );
       }

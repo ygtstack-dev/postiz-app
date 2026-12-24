@@ -173,6 +173,7 @@ export class IntegrationsController {
             uploadCaptions: !!findIntegration?.uploadCaptions,
             videoLanguages: !!findIntegration?.addVideoLanguage,
             channelVideos: !!findIntegration?.channelVideos,
+            viewerCountries: !!findIntegration?.viewerCountries,
             captionsLanguage: findIntegration?.captionsLanguage || '',
             analyticsDays: findIntegration?.analyticsDays?.() || [],
             customer: p.customer,

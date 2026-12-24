@@ -17,6 +17,7 @@ import {
   RefreshToken,
   SocialAbstract,
   stripQuery,
+  Unconfirmed,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
@@ -1003,10 +1004,8 @@ export class XProvider extends SocialAbstract implements SocialProvider {
     // no cheap way to ask whether that tweet was created, so never run the
     // create again - stop with an explicit warning instead.
     if (pendingData.attempting && pendingData.confirmed) {
-      throw new BadBody(
+      throw new Unconfirmed(
         this.identifier,
-        '{}',
-        Buffer.from('{}'),
         'X may have already published this post, please check your account before posting again to avoid duplicates'
       );
     }

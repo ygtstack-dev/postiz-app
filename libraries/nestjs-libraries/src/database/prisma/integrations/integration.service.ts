@@ -13,6 +13,7 @@ import {
   ChannelReply,
   ChannelVideo,
   SocialProvider,
+  ViewerCountry,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { Integration, Organization } from '@prisma/client';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
@@ -31,7 +32,7 @@ import {
 import { IntegrationTimeDto } from '@gitroom/nestjs-libraries/dtos/integrations/integration.time.dto';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { PlugDto } from '@gitroom/nestjs-libraries/dtos/plugs/plug.dto';
-import { difference, last, orderBy, uniq } from 'lodash';
+import { difference, groupBy, last, orderBy, sumBy, uniq } from 'lodash';
 import utc from 'dayjs/plugin/utc';
 import { AutopostRepository } from '@gitroom/nestjs-libraries/database/prisma/autopost/autopost.repository';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
@@ -44,6 +45,10 @@ import {
 } from '@gitroom/nestjs-libraries/services/encryption.service';
 
 dayjs.extend(utc);
+
+const COUNTRIES_DAYS = 90;
+// of the views, less is worth no translation
+const LANGUAGE_MIN_SHARE = 0.01;
 
 @Injectable()
 export class IntegrationService {
@@ -90,11 +95,28 @@ export class IntegrationService {
     return this._integrationRepository.setTimes(orgId, integrationId, times);
   }
 
-  updateProviderSettings(org: string, id: string, additionalSettings: string) {
+  // The hidden ones belong to another screen and stay as they are stored
+  async updateProviderSettings(
+    org: string,
+    id: string,
+    additionalSettings: string
+  ) {
+    const stored = await this._integrationRepository.getIntegrationById(
+      org,
+      id
+    );
+
     return this._integrationRepository.updateProviderSettings(
       org,
       id,
-      additionalSettings
+      JSON.stringify([
+        ...JSON.parse(additionalSettings).filter(
+          (p: { type: string }) => p.type !== 'hidden'
+        ),
+        ...JSON.parse(stored?.additionalSettings || '[]').filter(
+          (p: { type: string }) => p.type === 'hidden'
+        ),
+      ])
     );
   }
 
@@ -134,7 +156,7 @@ export class IntegrationService {
       ? picture?.indexOf('imagedelivery.net') > -1
         ? picture
         : await this.storage.uploadSimple(picture).catch((err) => {
-            console.log('Failed to upload profile picture:', picture, err);
+            console.log('Failed to upload profile picture:', err?.message);
             return undefined;
           })
       : undefined;
@@ -507,6 +529,74 @@ export class IntegrationService {
     return videos;
   }
 
+  // Where the viewers of a channel were and the languages spoken most there.
+  // The platforms are days late with it, so it is kept for half a day.
+  async viewerCountries(orgId: string, id: string) {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'viewerCountries',
+      {
+        code: 'unsupported_provider',
+        message: 'do not tell where their viewers are',
+      }
+    );
+
+    const key = `integration:${orgId}:${id}:countries:${COUNTRIES_DAYS}`;
+    const cached = await ioRedis.get(key);
+    const rows: ViewerCountry[] = cached
+      ? JSON.parse(cached)
+      : await this.callChannel(
+          integration,
+          provider,
+          'countries_refused',
+          (token) =>
+            provider.viewerCountries!(
+              integration.internalId,
+              token,
+              COUNTRIES_DAYS
+            )
+        );
+    if (!cached) {
+      await ioRedis.set(
+        key,
+        JSON.stringify(rows),
+        'EX',
+        !process.env.NODE_ENV || process.env.NODE_ENV === 'development'
+          ? 1
+          : 12 * 60 * 60
+      );
+    }
+
+    const views = sumBy(rows, 'views');
+    const countries = rows
+      .filter((row) => row.views > 0)
+      .map((row) => ({ ...row, share: row.views / views }));
+    // tr and tr_TR are the same language
+    const own = provider.captionsLanguage?.toLowerCase().split(/[-_]/)[0];
+
+    return {
+      days: COUNTRIES_DAYS,
+      countries,
+      languages: orderBy(
+        Object.entries(
+          groupBy(
+            countries,
+            ({ country }) =>
+              new Intl.Locale(`und-${country}`).maximize().language
+          )
+        ).map(([language, list]) => ({
+          language,
+          countries: list.map(({ country }) => country),
+          share: sumBy(list, 'share'),
+          own: language === own,
+        })),
+        'share',
+        'desc'
+      ).filter(({ share, own }) => own || share >= LANGUAGE_MIN_SHARE),
+    };
+  }
+
   // The newest comments under the posts of all channels. They stay on the
   // platforms, only a short copy is kept; a channel that cannot be read is
   // named with the reason and does not hold up the others.
@@ -565,16 +655,17 @@ export class IntegrationService {
 
   // The proxy in front of the server gives up after a minute. What comes later
   // is kept for the next look.
-  private async inTime<T>(read: Promise<T>) {
+  async inTime<T>(
+    read: Promise<T>,
+    seconds = 40,
+    late = new Error('The platform is too slow')
+  ) {
     let timeout: NodeJS.Timeout;
     try {
       return await Promise.race([
         read,
         new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('The platform is too slow')),
-            40000
-          );
+          timeout = setTimeout(() => reject(late), seconds * 1000);
         }),
       ]);
     } finally {
@@ -706,6 +797,23 @@ export class IntegrationService {
         (err as Error)?.message
       );
     }
+  }
+
+  // A short text to the chat of a channel, for its own people. After an
+  // UnknownOutcome the platform may have it, after any other error it has not
+  async sendNotification(orgId: string, id: string, text: string) {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'sendNotification',
+      { code: 'unsupported_provider', message: 'take no notifications' }
+    );
+    await this.callChannel(
+      integration,
+      provider,
+      'notification_refused',
+      (token) => provider.sendNotification!(token, text)
+    );
   }
 
   // Asks the platform something about a video of the channel in more languages

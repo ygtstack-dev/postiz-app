@@ -15,6 +15,7 @@ import {
   BadBody,
   RefreshToken,
   SocialAbstract,
+  Unconfirmed,
   ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import dayjs from 'dayjs';
@@ -373,10 +374,8 @@ export class PinterestProvider
     // gives no way to ask whether that pin was created, so never run the
     // create again - stop with an explicit warning instead.
     if (pendingData.attempting && pendingData.confirmed) {
-      throw new BadBody(
+      throw new Unconfirmed(
         'pinterest',
-        JSON.stringify({}),
-        {} as any,
         'Pinterest may have already published this pin, please check your account before posting again to avoid duplicates'
       );
     }
