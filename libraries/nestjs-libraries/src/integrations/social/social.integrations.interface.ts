@@ -136,6 +136,11 @@ export interface IAuthenticator {
     from: string,
     texts: { language: string; title: string; description: string }
   ): Promise<void>; // Shows a published video with these texts to viewers of a language and keeps its other languages; `from` is the language of its own texts when the platform does not know it
+  changeVideoCover?(
+    accessToken: string,
+    videoId: string,
+    cover: string
+  ): Promise<void>;
 }
 
 export interface ChannelReply {

@@ -2295,6 +2295,23 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
   }
 
+  async changeVideoCover(accessToken: string, videoId: string, cover: string) {
+    const query = new URLSearchParams({ videoId, uploadType: 'media' });
+    await this.fetchOnce(
+      `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?${query}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: await this.readCover(cover),
+      },
+      this.identifier,
+      true
+    );
+  }
+
   private channelVideo(video: any): ChannelVideo {
     // the counts come as texts, a count the owner hides is not there
     const count = (value: unknown) =>

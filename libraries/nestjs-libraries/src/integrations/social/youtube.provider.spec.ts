@@ -8,6 +8,7 @@ import {
   BadBody,
   RefreshToken,
   UnknownOutcome,
+  refusalMessage,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { YoutubeProvider } from '@gitroom/nestjs-libraries/integrations/social/youtube.provider';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
@@ -2751,5 +2752,105 @@ describe('YoutubeProvider comments and languages', () => {
     await expect(
       new YoutubeProvider().addVideoLanguage('token', 'v1', 'tr', english)
     ).rejects.toThrow('The video was not found on YouTube');
+  });
+});
+
+describe('YoutubeProvider.changeVideoCover', () => {
+  const originalFetch = global.fetch;
+  const COVER = 'https://cdn.test/uploads/cover.jpg';
+  let read: jest.SpyInstance;
+
+  beforeEach(() => {
+    read = jest
+      .spyOn(YoutubeProvider.prototype as any, 'readOrFetch')
+      .mockResolvedValue(Buffer.from('jpeg'));
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const mock = (status: number, body: object) => {
+    const answer = jest.fn(
+      async (..._args: any[]) => new Response(JSON.stringify(body), { status })
+    );
+    global.fetch = answer as any;
+    return answer;
+  };
+  const change = () =>
+    new YoutubeProvider().changeVideoCover('token', 'a-B_1', COVER);
+  const refusal = (code: number, reason: string, message: string) => ({
+    error: {
+      code,
+      message,
+      errors: [{ message, domain: 'youtube.thumbnail', reason }],
+    },
+  });
+
+  it('sends the image as the thumbnail of the video', async () => {
+    const sent = mock(200, { kind: 'youtube#thumbnailSetResponse' });
+
+    await change();
+
+    expect(read).toHaveBeenCalledWith(COVER);
+    expect(sent).toHaveBeenCalledTimes(1);
+    const [address, init] = sent.mock.calls[0];
+    const url = new URL(address);
+    expect(url.origin + url.pathname).toBe(
+      'https://www.googleapis.com/upload/youtube/v3/thumbnails/set'
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      videoId: 'a-B_1',
+      uploadType: 'media',
+    });
+    expect(init.method).toBe('POST');
+    expect(init.headers).toEqual({
+      Authorization: 'Bearer token',
+      'Content-Type': 'application/octet-stream',
+    });
+    expect(await init.body.text()).toBe('jpeg');
+  });
+
+  it.each([
+    [
+      429,
+      'uploadRateLimitExceeded',
+      'The user has uploaded too many thumbnails recently. Please try the request again later.',
+    ],
+    [
+      403,
+      'forbidden',
+      "The authenticated user doesn't have permissions to upload and set custom video thumbnails.",
+    ],
+    [404, 'videoNotFound', 'The video cannot be found.'],
+  ])(
+    'asks once and keeps the reason of a %s %s',
+    async (status, reason, message) => {
+      const sent = mock(status, refusal(status, reason, message));
+
+      const err = await change().catch((e) => e);
+
+      expect(err).toBeInstanceOf(BadBody);
+      expect(refusalMessage(err)).toBe(message);
+      expect(sent).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('asks for a new token when YouTube refused the old one', async () => {
+    mock(401, { error: { code: 401, status: 'UNAUTHENTICATED' } });
+
+    await expect(change()).rejects.toBeInstanceOf(RefreshToken);
+  });
+
+  it('sends no image that could not be read', async () => {
+    read.mockRejectedValue(new Error('Request failed with status code 404'));
+    const sent = mock(200, {});
+
+    await expect(change()).rejects.toMatchObject({
+      constructor: BadBody,
+      message: 'The image could not be read, upload it again',
+    });
+    expect(sent).not.toHaveBeenCalled();
   });
 });

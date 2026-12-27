@@ -1199,19 +1199,11 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     }
 
     try {
-      const form = new FormData();
-      form.append(
-        'source',
-        new Blob([await this.readOrFetch(thumbnail)]),
-        stripQuery(thumbnail).split('/').pop() || 'cover.jpg'
-      );
-      form.append('is_preferred', 'true');
-
       await this.fetch(
         `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${videoId}/thumbnails?access_token=${accessToken}`,
         {
           method: 'POST',
-          body: form,
+          body: await this.coverForm(thumbnail),
           signal: AbortSignal.timeout(AI_DISCLOSURE_TIMEOUT),
         },
         'set video cover'
@@ -1224,6 +1216,28 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       });
       return 'the cover';
     }
+  }
+
+  private async coverForm(cover: string) {
+    const form = new FormData();
+    form.append(
+      'source',
+      await this.readCover(cover),
+      stripQuery(cover).split('/').pop() || 'cover.jpg'
+    );
+    form.append('is_preferred', 'true');
+    return form;
+  }
+
+  async changeVideoCover(accessToken: string, videoId: string, cover: string) {
+    await this.fetchOnce(
+      `https://graph.facebook.com/${META_GRAPH_API_VERSION}/${encodeURIComponent(
+        videoId
+      )}/thumbnails?access_token=${accessToken}`,
+      { method: 'POST', body: await this.coverForm(cover) },
+      'change video cover',
+      true
+    );
   }
 
   private captionsOf(settings?: FacebookDto) {

@@ -151,6 +151,7 @@ describe('Public API of what the pages of the panel show', () => {
     hideComment: jest.fn(),
     viewerSources: jest.fn(),
     viewerSearches: jest.fn(),
+    changeVideoCover: jest.fn(),
   };
   const metrics = { scorecard: jest.fn() };
   const posts = {
@@ -169,6 +170,7 @@ describe('Public API of what the pages of the panel show', () => {
     getCleanup: jest.fn(),
     previewCleanup: jest.fn(),
     saveCleanup: jest.fn(),
+    getMediaByPath: jest.fn(),
   };
   const ai = { get: jest.fn() };
   const webhooks = {
@@ -248,6 +250,7 @@ describe('Public API of what the pages of the panel show', () => {
     provider.viewerSearches
       .mockReset()
       .mockResolvedValue([{ text: 'masal', views: 12 }]);
+    provider.changeVideoCover.mockReset().mockResolvedValue(undefined);
 
     Object.values(services).forEach((mock) =>
       mock.mockReset().mockResolvedValue({ done: true })
@@ -369,6 +372,14 @@ describe('Public API of what the pages of the panel show', () => {
     key = 'key-a'
   ) => call('POST', `/comments/${id}/hide`, key, body);
 
+  const image = 'https://postiz.test/uploads/2026/12/27/cover.jpg';
+  const cover = (
+    id: string,
+    video = 'a-B_1',
+    body: object = { path: image },
+    key = 'key-a'
+  ) => call('POST', `/integrations/${id}/videos/${video}/cover`, key, body);
+
   const expectNothingAsked = () =>
     Object.values(provider).forEach((mock) =>
       expect(mock).not.toHaveBeenCalled()
@@ -380,9 +391,10 @@ describe('Public API of what the pages of the panel show', () => {
       await sources('a1', ''),
       await reply('a1', answer, ''),
       await hide('a1', { commentId: 'c1', hidden: true }, ''),
+      await cover('a1', 'v1', { path: image }, ''),
     ];
 
-    expect(answers.map((p) => p.status)).toEqual([401, 401, 401, 401]);
+    expect(answers.map((p) => p.status)).toEqual([401, 401, 401, 401, 401]);
     expectNothingAsked();
   });
 
@@ -568,6 +580,7 @@ describe('Public API of what the pages of the panel show', () => {
         viewerCountries: found.viewerCountries,
         viewerSources: found.viewerSources,
         comments: found.comments,
+        videoCover: found.videoCover,
       };
     };
 
@@ -578,11 +591,13 @@ describe('Public API of what the pages of the panel show', () => {
       viewerCountries: false,
       viewerSources: false,
       comments: false,
+      videoCover: false,
     };
     expect(features('a1')).toEqual({
       ...none,
       viewerSources: true,
       comments: true,
+      videoCover: true,
     });
     expect(features('a5')).toEqual(none);
     expect(JSON.stringify(body)).not.toContain('secret-token');
@@ -602,6 +617,7 @@ describe('Public API of what the pages of the panel show', () => {
       await sources('b1'),
       await reply('b1'),
       await hide('b1'),
+      await cover('b1'),
     ]) {
       expect(refused).toMatchObject({
         status: 404,
@@ -744,6 +760,62 @@ describe('Public API of what the pages of the panel show', () => {
     ];
 
     expect(answers.map((p) => p.status)).toEqual([400, 400, 400, 400]);
+    expectNothingAsked();
+  });
+
+  it('changes the cover of a video with an image of the organization', async () => {
+    services.getMediaByPath.mockResolvedValue({ id: 'm1', path: image });
+
+    expect(await cover('a1')).toEqual({
+      status: 201,
+      body: { changed: true },
+    });
+    expect(services.getMediaByPath.mock.calls).toEqual([['org-a', image]]);
+    expect(provider.changeVideoCover.mock.calls).toEqual([
+      ['secret-token', 'a-B_1', image],
+    ]);
+  });
+
+  it('takes no cover that is not in the media of the organization', async () => {
+    services.getMediaByPath.mockResolvedValue(null);
+
+    expect(await cover('a1')).toMatchObject({
+      status: 404,
+      body: { code: 'media_not_found' },
+    });
+    expectNothingAsked();
+  });
+
+  it('answers with the reason a cover was refused', async () => {
+    const message =
+      'The user has uploaded too many thumbnails recently. Please try the request again later.';
+    provider.changeVideoCover.mockRejectedValue(
+      new BadBody('video', JSON.stringify({ error: { message } }), '{}')
+    );
+
+    expect(await cover('a1')).toEqual({
+      status: 400,
+      body: { code: 'cover_refused', message },
+    });
+    expect(await cover('a3')).toMatchObject({
+      status: 400,
+      body: { code: 'channel_unavailable' },
+    });
+    expect(await cover('a5')).toMatchObject({
+      status: 400,
+      body: { code: 'unsupported_provider' },
+    });
+  });
+
+  it.each([
+    ['a video id with a path', '1%2F..%2Fme', { path: image }],
+    ['a video id with a query', '1%3Ffields=id', { path: image }],
+    ['no image', 'v1', {}],
+    ['a video as the image', 'v1', { path: image.replace('.jpg', '.mp4') }],
+    ['an image that is no text', 'v1', { path: [image] }],
+  ])('refuses %s', async (_name, video, body) => {
+    expect((await cover('a1', video, body)).status).toBe(400);
+    expect(services.getMediaByPath).not.toHaveBeenCalled();
     expectNothingAsked();
   });
 

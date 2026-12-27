@@ -776,6 +776,73 @@ describe('FacebookProvider video posts', () => {
       expect(thumbnailCalls(video)).toHaveLength(0);
     });
 
+    it('changes the cover of a video that is live', async () => {
+      const calls = mockMeta(undefined);
+
+      await new FacebookProvider().changeVideoCover('token', '77', COVER);
+
+      expect(calls).toHaveLength(1);
+      const [cover] = thumbnailCalls(calls);
+      expect(cover.url.pathname).toBe('/v25.0/77/thumbnails');
+      expect(cover.url.searchParams.get('access_token')).toBe('token');
+      const form = cover.body as FormData;
+      expect(form.get('is_preferred')).toBe('true');
+      expect((form.get('source') as File).name).toBe('cover.jpg');
+      expect(await (form.get('source') as File).text()).toBe('jpeg');
+    });
+
+    it('says why Facebook refused the new cover', async () => {
+      mockMeta(undefined, {
+        thumbnail: () => graphError(200, undefined, '(#200) Permissions error'),
+      });
+
+      await expect(
+        new FacebookProvider().changeVideoCover('token', '77', COVER)
+      ).rejects.toMatchObject({
+        constructor: BadBody,
+        details: [
+          expect.objectContaining({
+            json: expect.stringContaining('(#200) Permissions error'),
+          }),
+        ],
+      });
+    });
+
+    it.each([
+      ['fails', () => new Response('{}', { status: 500 })],
+      [
+        'does not answer',
+        () => {
+          throw new Error('socket hang up');
+        },
+      ],
+    ])(
+      'sends a new cover once when Facebook %s, and knows no outcome',
+      async (_name, thumbnail) => {
+        const calls = mockMeta(undefined, { thumbnail });
+
+        await expect(
+          new FacebookProvider().changeVideoCover('token', '77', COVER)
+        ).rejects.toBeInstanceOf(UnknownOutcome);
+        expect(thumbnailCalls(calls)).toHaveLength(1);
+      }
+    );
+
+    it('sends no new cover that could not be read', async () => {
+      jest
+        .spyOn(SocialAbstract.prototype as any, 'readOrFetch')
+        .mockRejectedValue(new Error('Request failed with status code 404'));
+      const calls = mockMeta(undefined);
+
+      await expect(
+        new FacebookProvider().changeVideoCover('token', '77', COVER)
+      ).rejects.toMatchObject({
+        constructor: BadBody,
+        message: 'The image could not be read, upload it again',
+      });
+      expect(calls).toHaveLength(0);
+    });
+
     it('asks for the permission the cover needs and offers a reconnect', () => {
       const provider = new FacebookProvider();
 

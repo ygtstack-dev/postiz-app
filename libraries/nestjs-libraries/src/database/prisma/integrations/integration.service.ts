@@ -971,6 +971,41 @@ export class IntegrationService {
     );
   }
 
+  async changeVideoCover(
+    orgId: string,
+    id: string,
+    videoId: string,
+    cover: string
+  ) {
+    const { integration, provider } = await this.channelWith(
+      orgId,
+      id,
+      'changeVideoCover',
+      {
+        code: 'unsupported_provider',
+        message: 'do not change the cover of a published video',
+      }
+    );
+    try {
+      await this.callChannel(integration, provider, 'cover_refused', (token) =>
+        provider.changeVideoCover!(token, videoId, cover)
+      );
+    } catch (err) {
+      if (!(err instanceof UnknownOutcome)) {
+        throw err;
+      }
+      throw new HttpException(
+        {
+          code: 'cover_unknown',
+          message:
+            'The platform did not say whether it took the cover, send it again',
+        },
+        503
+      );
+    }
+    return { changed: true };
+  }
+
   // Why the channel cannot publish, undefined when it can or when the platform
   // did not say. It only looks: a refresh that fails would mark the channel.
   async channelProblem(orgId: string, id: string) {

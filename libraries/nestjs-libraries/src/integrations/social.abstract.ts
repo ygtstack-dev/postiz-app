@@ -508,6 +508,19 @@ export abstract class SocialAbstract {
     }
   }
 
+  protected async readCover(path: string): Promise<Blob> {
+    try {
+      return new Blob([await this.readOrFetch(path)]);
+    } catch (err) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify({ message: (err as Error)?.message }),
+        '{}',
+        'The image could not be read, upload it again'
+      );
+    }
+  }
+
   // Resolves the total byte size of the media without loading it into memory:
   // a HEAD request for remote URLs, statSync for local files.
   protected async mediaSize(

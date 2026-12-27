@@ -1258,6 +1258,91 @@ describe('IntegrationService comments and languages', () => {
     expect(redis.set).not.toHaveBeenCalled();
   });
 
+  it('changes the cover of a video, with a new token after a refusal', async () => {
+    const changeVideoCover = jest
+      .fn()
+      .mockRejectedValueOnce(new RefreshToken('full', '{}', '{}'))
+      .mockResolvedValue(undefined);
+    const { service } = setup([channel('1')], { changeVideoCover });
+
+    expect(
+      await service.changeVideoCover('org-1', '1', 'video-1', 'cover.jpg')
+    ).toEqual({ changed: true });
+    expect(changeVideoCover.mock.calls).toEqual([
+      ['stored', 'video-1', 'cover.jpg'],
+      ['fresh', 'video-1', 'cover.jpg'],
+    ]);
+  });
+
+  it('asks no platform about a video of a channel that is not theirs', async () => {
+    const changeVideoCover = jest.fn();
+    const { service } = setup([channel('1')], { changeVideoCover });
+    expect(
+      await code(service.changeVideoCover('org-2', '1', 'v', 'cover.jpg'))
+    ).toMatchObject({ code: 'channel_not_found' });
+    expect(changeVideoCover).not.toHaveBeenCalled();
+
+    const { service: without } = setup([channel('1')], {});
+    expect(
+      await code(without.changeVideoCover('org-1', '1', 'v', 'cover.jpg'))
+    ).toMatchObject({ code: 'unsupported_provider' });
+  });
+
+  it('gives the reason of the platform when it refused a cover', async () => {
+    const message =
+      'The user has uploaded too many thumbnails recently. Please try the request again later.';
+    const { service } = setup([channel('1')], {
+      changeVideoCover: jest.fn().mockRejectedValue(
+        new BadBody(
+          'full',
+          JSON.stringify({
+            error: {
+              code: 429,
+              message,
+              errors: [
+                {
+                  message,
+                  domain: 'youtube.thumbnail',
+                  reason: 'uploadRateLimitExceeded',
+                },
+              ],
+            },
+          }),
+          '{}'
+        )
+      ),
+    });
+
+    expect(
+      await code(service.changeVideoCover('org-1', '1', 'v', 'cover.jpg'))
+    ).toEqual({ code: 'cover_refused', message });
+  });
+
+  it('says that a cover can be sent again after an unclear answer', async () => {
+    const { service } = setup([channel('1')], {
+      changeVideoCover: jest
+        .fn()
+        .mockRejectedValue(new UnknownOutcome('full', '{}')),
+    });
+
+    const refused = await service
+      .changeVideoCover('org-1', '1', 'v', 'cover.jpg')
+      .catch((e) => e);
+    expect(refused.getStatus()).toBe(503);
+    expect(refused.getResponse()).toMatchObject({ code: 'cover_unknown' });
+  });
+
+  it('does not take a failure of its own for an unclear answer', async () => {
+    const failure = new Error('the database is gone');
+    const { service } = setup([channel('1')], {
+      changeVideoCover: jest.fn().mockRejectedValue(failure),
+    });
+
+    await expect(
+      service.changeVideoCover('org-1', '1', 'v', 'cover.jpg')
+    ).rejects.toBe(failure);
+  });
+
   it('sends a notification with the stored token, and a new one after a refusal', async () => {
     const sendNotification = jest
       .fn()

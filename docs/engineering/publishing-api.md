@@ -115,6 +115,22 @@ The requests with `:id` refuse with 404 `post_not_found`, 404 `channel_not_found
 
 Every `POST` under `/public/v1/posts` is limited, unlike in the panel: `API_LIMIT` requests an hour for each of them (30 in the `docker-compose.yaml` of this repository, 90 when it is not set). Above it the answer is a 429 without a `code`, and `Retry-After` says how many seconds are left. A translation needs one request for every 25 captions, so 600 captions in one language take 24 of them.
 
+## The cover of a published video
+
+`POST /public/v1/integrations/:id/videos/:videoId/cover` with `{ "path": "<address>" }` gives a video on YouTube or Facebook another cover and answers 201 `{ "changed": true }`. `:id` is the channel, `:videoId` the id of the video on the platform. The video does not have to be published from here, `GET /public/v1/analytics/:integration/videos` lists the ids. `path` is the `path` an upload answered with, of a .png, .jpg, .gif or .webp in the media of the organization. The file goes to the platform as it is: YouTube takes JPEG and PNG, Facebook up to 10 MB.
+
+| Answer | Meaning |
+| --- | --- |
+| 400 `cover_refused` | The platform refused the cover, `message` is its own text. That is also the answer when the channel has reached the limit YouTube sets on new covers (send it again later), and when the image could not be read |
+| 400 `unsupported_provider` | The platform of the channel cannot change a cover |
+| 400 `channel_unavailable` | Reconnect the channel |
+| 404 `channel_not_found` | The channel is not one of the organization |
+| 404 `media_not_found` | The image is not in the media of the organization, upload it first |
+| 429 `rate_limited` | The platform limits all requests of the channel, try again in a few minutes |
+| 503 `cover_unknown` | The platform did not answer clearly. Send the same request again, the cover is only replaced |
+
+A `:videoId` or a `path` that is not valid is a 400 without a code.
+
 ## Texts by Claude
 
 Four requests are answered by Claude: `comments/drafts`, `comments/subjects`, `posts/translate` and `posts/caption-texts`. They cost money on the organization's own Claude key, within its monthly limit, and take up to a minute. `comments/subjects` reads the comments first and can take a minute and a half. When the proxy in front of the server gives up before that, do not ask again: read the result with `GET`.
@@ -171,6 +187,7 @@ An app that signs in instead of using the API key (Claude, Cursor) connects to `
 | `comments` | `GET /public/v1/comments` and the requests to reply and hide |
 | `uploadCaptions` | `POST /public/v1/posts/:id/captions` |
 | `videoLanguages` | the languages and captions of a video |
+| `videoCover` | `POST /public/v1/integrations/:id/videos/:videoId/cover` |
 
 ## Webhooks
 

@@ -63,6 +63,10 @@ import {
 } from '@gitroom/nestjs-libraries/dtos/media/media.cleanup.dto';
 import { ClippingDto } from '@gitroom/nestjs-libraries/dtos/clipping/clipping.dto';
 import { ConnectLinkDto } from '@gitroom/nestjs-libraries/dtos/integrations/connect.link.dto';
+import {
+  VideoCoverDto,
+  VideoCoverParamsDto,
+} from '@gitroom/nestjs-libraries/dtos/integrations/video.cover.dto';
 import { ClippingService } from '@gitroom/nestjs-libraries/database/prisma/clipping/clipping.service';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { GetNotificationsDto } from '@gitroom/nestjs-libraries/dtos/notifications/get.notifications.dto';
@@ -605,6 +609,7 @@ export class PublicIntegrationsController {
           viewerCountries: !!findIntegration?.viewerCountries,
           viewerSources: !!findIntegration?.viewerSources,
           comments: !!findIntegration?.channelComments,
+          videoCover: !!findIntegration?.changeVideoCover,
         };
       });
   }
@@ -960,6 +965,32 @@ export class PublicIntegrationsController {
     }
 
     return this._integrationService.deleteChannel(org.id, id);
+  }
+
+  @Post('/integrations/:id/videos/:videoId/cover')
+  async changeVideoCover(
+    @GetOrgFromRequest() org: Organization,
+    @Param() { id, videoId }: VideoCoverParamsDto,
+    @Body() body: VideoCoverDto
+  ) {
+    Sentry.metrics.count('public_api-request', 1);
+    const media = await this._mediaService.getMediaByPath(org.id, body.path);
+    if (!media) {
+      throw new HttpException(
+        {
+          code: 'media_not_found',
+          message: 'The image is not in your media library, upload it first',
+        },
+        404
+      );
+    }
+
+    return this._integrationService.changeVideoCover(
+      org.id,
+      id,
+      videoId,
+      media.path
+    );
   }
 
   @Get('/integration-settings/:id')
